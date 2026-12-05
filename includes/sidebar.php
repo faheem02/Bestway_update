@@ -63,6 +63,8 @@ $current_dir  = basename(dirname($_SERVER['PHP_SELF']));
           <a class="collapse-item <?= $current_page == 'add_purchase.php' ? 'active' : '' ?>" href="<?= BASE_URL ?>modules/purchase/add_purchase.php"><i class="fas fa-plus-circle"></i> Add Purchase</a>
           <a class="collapse-item <?= $current_page == 'purchases.php' ? 'active' : '' ?>" href="<?= BASE_URL ?>modules/purchase/purchases.php"><i class="fas fa-list"></i> View Purchases</a>
           <a class="collapse-item <?= $current_page == 'purchase_return.php' ? 'active' : '' ?>" href="<?= BASE_URL ?>modules/purchase/purchase_return.php"><i class="fas fa-undo"></i> Purchase Return</a>
+          <a class="collapse-item <?= $current_page == 'direct_purchase_return.php' ? 'active' : '' ?>" href="<?= BASE_URL ?>modules/purchase/direct_purchase_return.php"><i class="fas fa-truck-loading"></i> Direct Purchase Return</a>
+          <a class="collapse-item <?= in_array($current_page, ['purchase_returns.php', 'edit_purchase_return.php']) ? 'active' : '' ?>" href="<?= BASE_URL ?>modules/purchase/purchase_returns.php"><i class="fas fa-history"></i> Return History</a>
         </div>
       </div>
     </div>
@@ -84,6 +86,7 @@ $current_dir  = basename(dirname($_SERVER['PHP_SELF']));
           <a class="collapse-item <?= $current_page == 'add_company.php' ? 'active' : '' ?>" href="<?= BASE_URL ?>modules/product/add_company.php"><i class="fas fa-industry"></i> Add Company</a>
           <a class="collapse-item <?= $current_page == 'add_category.php' ? 'active' : '' ?>" href="<?= BASE_URL ?>modules/product/add_category.php"><i class="fas fa-tags"></i> Add Category</a>
           <a class="collapse-item <?= $current_page == 'add_opening_stock.php' ? 'active' : '' ?>" href="<?= BASE_URL ?>modules/product/add_opening_stock.php"><i class="fas fa-boxes"></i> Opening Stock</a>
+          <a class="collapse-item <?= $current_page == 'stock_adjustment.php' ? 'active' : '' ?>" href="<?= BASE_URL ?>modules/product/stock_adjustment.php"><i class="fas fa-balance-scale"></i> Stock Adjustment</a>
         </div>
       </div>
     </div>

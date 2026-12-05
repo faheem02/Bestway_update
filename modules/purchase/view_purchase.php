@@ -30,12 +30,20 @@ if ($db_connected && $pdo && $purchase_id > 0) {
             $stmt_s->execute([$purchase['supplier_id']]);
             $supplier = $stmt_s->fetch();
 
-            // Fetch items
+            // Fetch items with returned quantities
             $stmt_i = $pdo->prepare("
                 SELECT pi.*, 
                        pr.name as product_name, pr.product_code, pr.stock_unit, pr.packs_per_box, 
                        pr.trade_price as prod_trade_price, pr.discount_percent as prod_discount_percent,
-                       c.name as company_name
+                       c.name as company_name,
+                       COALESCE((
+                           SELECT SUM(pri.quantity)
+                           FROM purchase_return_items pri
+                           JOIN purchase_returns prt ON prt.id = pri.purchase_return_id
+                           WHERE prt.purchase_id = pi.purchase_id
+                             AND prt.status <> 'Cancelled'
+                             AND (pri.purchase_item_id = pi.id OR (pri.product_id = pi.product_id AND pri.batch_no = pi.batch_no))
+                       ), 0) AS returned_qty
                 FROM purchase_items pi
                 LEFT JOIN products pr ON pi.product_id = pr.id
                 LEFT JOIN companies c ON pr.company_id = c.id
@@ -44,6 +52,24 @@ if ($db_connected && $pdo && $purchase_id > 0) {
             ");
             $stmt_i->execute([$purchase_id]);
             $items = $stmt_i->fetchAll();
+
+            // Fetch linked Purchase Returns (Debit Notes)
+            $stmt_ret = $pdo->prepare("
+                SELECT pr.*,
+                       COALESCE((SELECT SUM(pri.quantity) FROM purchase_return_items pri WHERE pri.purchase_return_id = pr.id), 0) as total_return_units
+                FROM purchase_returns pr
+                WHERE pr.purchase_id = ? AND pr.status <> 'Cancelled'
+                ORDER BY pr.return_date DESC, pr.id DESC
+            ");
+            $stmt_ret->execute([$purchase_id]);
+            $bill_returns = $stmt_ret->fetchAll();
+
+            $total_bill_returned_units = 0;
+            $total_bill_returned_amount = 0;
+            foreach ($bill_returns as $br) {
+                $total_bill_returned_units += intval($br['total_return_units']);
+                $total_bill_returned_amount += floatval($br['total_amount']);
+            }
 
             // Calculate gross amount, batch statistics and total discounts received (Bonus + Disc + Bill Disc)
             $gross_sum = 0;
@@ -259,6 +285,14 @@ if (!$purchase) {
                         <span class="badge bg-light text-dark border font-monospace px-2 py-1">
                             <i class="fas fa-cube text-info mr-1"></i> <?= number_format($total_received_qty) ?> Pcs Inward
                         </span>
+                        <?php if ($total_bill_returned_units > 0): ?>
+                            <span class="badge bg-danger-subtle text-danger border border-danger-subtle font-monospace px-2 py-1">
+                                <i class="fas fa-undo-alt mr-1"></i> -<?= number_format($total_bill_returned_units) ?> Pcs Returned
+                            </span>
+                            <span class="badge bg-success-subtle text-success border border-success-subtle font-monospace px-2 py-1">
+                                <i class="fas fa-check mr-1"></i> <?= number_format(max(0, $total_received_qty - $total_bill_returned_units)) ?> Pcs Net
+                            </span>
+                        <?php endif; ?>
                     </div>
                 </div>
             </div>
@@ -327,8 +361,20 @@ if (!$purchase) {
                                 </span>
                             </td>
                             <td class="text-center">
-                                <span class="fw-bold text-dark"><?= number_format($item['quantity']) ?></span>
+                                <?php
+                                    $in_q = intval($item['quantity']);
+                                    $ret_q = intval($item['returned_qty'] ?? 0);
+                                    $net_q = max(0, $in_q - $ret_q);
+                                ?>
+                                <span class="fw-bold text-dark"><?= number_format($net_q) ?></span>
                                 <span class="text-muted small">Pcs</span>
+                                <?php if ($ret_q > 0): ?>
+                                    <div class="mt-1">
+                                        <span class="badge bg-danger-subtle text-danger border border-danger-subtle font-monospace" style="font-size:0.68rem;" title="Original Inward: <?= $in_q ?> Pcs | Returned: <?= $ret_q ?> Pcs">
+                                            <i class="fas fa-undo-alt mr-1"></i>Ret: -<?= $ret_q ?>
+                                        </span>
+                                    </div>
+                                <?php endif; ?>
                             </td>
                             <td class="text-center">
                                 <?php if (!empty($item['bonus_quantity']) && $item['bonus_quantity'] > 0): ?>
@@ -403,7 +449,45 @@ if (!$purchase) {
         </div>
         <?php endif; ?>
 
-        <!-- Financial Breakdown & Settlement Status -->
+        <!-- ══ LINKED PURCHASE RETURNS / DEBIT NOTES ══ -->
+        <?php if (!empty($bill_returns)): ?>
+        <div class="card border-0 mb-4 shadow-sm rounded-3 overflow-hidden" style="border: 1px solid #fecaca !important;">
+            <div class="card-header bg-danger text-white py-2 px-3 d-flex justify-content-between align-items-center">
+                <span class="fw-bold"><i class="fas fa-undo-alt mr-1"></i> Debit Notes / Purchase Returns Linked to this Bill</span>
+                <span class="badge bg-white text-danger font-monospace"><?= count($bill_returns) ?> Return(s)</span>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Debit Note #</th>
+                            <th>Return Date</th>
+                            <th class="text-center">Returned Units</th>
+                            <th>Refund Method</th>
+                            <th class="text-end">Debit Amount</th>
+                            <th class="text-center">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach ($bill_returns as $br): ?>
+                            <tr>
+                                <td class="fw-bold font-monospace text-danger"><?= htmlspecialchars($br['return_no']) ?></td>
+                                <td><?= date('d M Y', strtotime($br['return_date'])) ?></td>
+                                <td class="text-center fw-bold text-danger"><?= number_format($br['total_return_units']) ?> Pcs</td>
+                                <td><span class="badge bg-light text-dark border"><?= htmlspecialchars($br['payment_method']) ?></span></td>
+                                <td class="text-end fw-bold text-danger font-monospace">Rs. <?= number_format($br['total_amount'], 2) ?></td>
+                                <td class="text-center">
+                                    <a href="print_purchase_return.php?id=<?= $br['id'] ?>" target="_blank" class="btn btn-sm btn-outline-primary py-0 px-2" title="Print Debit Note">
+                                        <i class="fas fa-print"></i>
+                                    </a>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <?php endif; ?>
         <div class="row g-4 justify-content-end">
             <div class="col-lg-5">
                 <div class="totals-card">
@@ -456,9 +540,19 @@ if (!$purchase) {
                         </div>
                     <?php endif; ?>
                     <div class="totals-row grand">
-                        <span>Grand Total:</span>
+                        <span>Original Total:</span>
                         <span>Rs. <?= number_format($purchase['grand_total'], 2) ?></span>
                     </div>
+                    <?php if ($total_bill_returned_amount > 0): ?>
+                        <div class="totals-row">
+                            <span class="text-danger fw-bold"><i class="fas fa-undo-alt mr-1"></i> Returned (Debit Notes):</span>
+                            <span class="font-monospace text-danger fw-bold">− Rs. <?= number_format($total_bill_returned_amount, 2) ?></span>
+                        </div>
+                        <div class="totals-row grand" style="background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c;">
+                            <span>Net Bill Amount:</span>
+                            <span>Rs. <?= number_format(max(0, $purchase['grand_total'] - $total_bill_returned_amount), 2) ?></span>
+                        </div>
+                    <?php endif; ?>
                     <div class="totals-row">
                         <span class="text-muted">Paid Amount:</span>
                         <span class="font-monospace text-success fw-bold">Rs. <?= number_format($purchase['paid_amount'], 2) ?></span>

@@ -248,7 +248,6 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             if ($db_connected && $pdo) {
                 $stmt_restore = $pdo->prepare("UPDATE products SET current_stock = current_stock + ? WHERE id = ?");
                 $stmt_restore_b_id = $pdo->prepare("UPDATE product_batches SET current_stock = current_stock + ? WHERE id = ?");
-                $stmt_restore_b_no = $pdo->prepare("UPDATE product_batches SET current_stock = current_stock + ? WHERE product_id = ? AND batch_no = ?");
                 foreach ($old_items as $oit) {
                     $opid = intval($oit['product_id']);
                     $oqty = intval($oit['quantity']);
@@ -259,7 +258,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                         if ($obid > 0) {
                             $stmt_restore_b_id->execute([$oqty, $obid]);
                         } elseif (!empty($obno) && $obno !== 'DEFAULT') {
-                            $stmt_restore_b_no->execute([$oqty, $opid, $obno]);
+                            // into one row only (a batch number can exist in two rows)
+                            adjustBatchStock($pdo, $opid, $obno, (int)$oqty);
                         }
                     }
                 }
@@ -395,7 +395,6 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             ");
             $stmt_deduct_stock = $pdo->prepare("UPDATE products SET current_stock = GREATEST(0, current_stock - ?) WHERE id = ?");
             $stmt_deduct_batch_id = $pdo->prepare("UPDATE product_batches SET current_stock = GREATEST(0, current_stock - ?) WHERE id = ?");
-            $stmt_deduct_batch_no = $pdo->prepare("UPDATE product_batches SET current_stock = GREATEST(0, current_stock - ?) WHERE product_id = ? AND batch_no = ?");
             $stmt_get_batch_info = $pdo->prepare("SELECT id, batch_no, expiry_date FROM product_batches WHERE id = ? LIMIT 1");
             $stmt_batches_fifo = $pdo->prepare("SELECT id, batch_no, expiry_date, current_stock, purchase_price FROM product_batches WHERE product_id = ? AND current_stock > 0 ORDER BY expiry_date ASC, id ASC");
 
@@ -426,7 +425,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                     }
                 } elseif (!empty($b_no) && $b_no !== 'DEFAULT') {
                     $unit_cost = batchUnitCost($pdo, $pid, 0, $b_no);
-                    $stmt_deduct_batch_no->execute([$qty, $pid, $b_no]);
+                    // row by row: a batch number stored in two rows must not be reduced twice
+                    adjustBatchStock($pdo, $pid, $b_no, -(int)$qty);
                 } else {
                     // Fallback to FIFO
                     $stmt_batches_fifo->execute([$pid]);

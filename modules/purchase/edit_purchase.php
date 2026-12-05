@@ -107,7 +107,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['update_purcha
                 // reversal at 0 and then re-adding the full qty inflated stock (bought 10, sold 8,
                 // edit unchanged -> stock became 10 instead of 2). The re-add below restores it.
                 $stmt_revert_stock = $pdo->prepare("UPDATE products SET current_stock = current_stock - ? WHERE id = ?");
-                $stmt_revert_batch = $pdo->prepare("UPDATE product_batches SET current_stock = current_stock - ? WHERE product_id = ? AND batch_no = ?");
+                // One row only (the first row, which is where purchases add their stock and where the
+                // re-add below goes). A batch number can exist in two rows; reverting both doubled the cut.
+                $stmt_revert_batch = $pdo->prepare("UPDATE product_batches SET current_stock = current_stock - ? WHERE product_id = ? AND batch_no = ? ORDER BY id ASC LIMIT 1");
 
                 foreach ($prev_items as $pit) {
                     $tot_prev = intval($pit['quantity']) + intval($pit['bonus_quantity']);
@@ -170,7 +172,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['update_purcha
                     WHERE id = ?
                 ");
 
-                $stmt_chk_batch = $pdo->prepare("SELECT id FROM product_batches WHERE product_id = ? AND batch_no = ? LIMIT 1");
+                $stmt_chk_batch = $pdo->prepare("SELECT id FROM product_batches WHERE product_id = ? AND batch_no = ? ORDER BY id ASC LIMIT 1");
                 $stmt_upd_batch = $pdo->prepare("UPDATE product_batches SET current_stock = current_stock + ?, expiry_date = ?, purchase_price = ?, trade_price = ?, retail_price = ? WHERE id = ?");
                 $stmt_ins_batch = $pdo->prepare("INSERT INTO product_batches (product_id, batch_no, expiry_date, purchase_price, trade_price, retail_price, initial_quantity, current_stock, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active')");
 

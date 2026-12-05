@@ -132,6 +132,48 @@ if (isset($_GET['action']) && $_GET['action'] === 'customer_invoices') {
     exit;
 }
 
+// AJAX: search sales invoices directly by invoice number (Refund by Invoice)
+if (isset($_GET['action']) && $_GET['action'] === 'search_invoice') {
+    header('Content-Type: application/json');
+    // Same access rule as this page (admin only) — answer JSON instead of redirecting
+    if (strtolower($_SESSION['user_role'] ?? $_SESSION['role'] ?? '') !== 'admin') {
+        http_response_code(403);
+        echo json_encode([]);
+        exit;
+    }
+    $q = trim($_GET['q'] ?? '');
+    $res = [];
+    if ($db_connected && $pdo && $q !== '') {
+        $sql = "SELECT si.id, si.invoice_no, si.invoice_date, si.grand_total, si.customer_id,
+                       COALESCE(NULLIF(c.name, ''), si.customer_name, '') AS cust_name,
+                       COALESCE(c.shop_name, '') AS cust_shop,
+                       (SELECT COUNT(*) FROM sale_items x WHERE x.invoice_id = si.id) AS item_count,
+                       (SELECT COALESCE(SUM(sri.total_price), 0)
+                          FROM sale_return_items sri
+                          JOIN sale_returns sr ON sr.id = sri.return_id
+                         WHERE sr.status = 'Completed' AND (sr.invoice_id = si.id OR sr.sale_id = si.id)) AS returned_amount
+                FROM sales_invoices si
+                LEFT JOIN customers c ON c.id = si.customer_id
+                WHERE si.invoice_no LIKE :like
+                ORDER BY
+                  CASE
+                    WHEN si.invoice_no = :exact THEN 1
+                    WHEN si.invoice_no LIKE :start THEN 2
+                    ELSE 3
+                  END, si.id DESC
+                LIMIT 30";
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute([
+            ':like'  => "%$q%",
+            ':exact' => $q,
+            ':start' => "$q%",
+        ]);
+        $res = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+    echo json_encode($res);
+    exit;
+}
+
 // AJAX: invoice header + items with sold / already-returned / returnable qty
 if (isset($_GET['action']) && $_GET['action'] === 'invoice_details') {
     header('Content-Type: application/json');
@@ -510,7 +552,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['save_invoice_
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ");
             $stmt_stock = $pdo->prepare("UPDATE products SET current_stock = current_stock + ? WHERE id = ?");
-            $stmt_batch = $pdo->prepare("UPDATE product_batches SET current_stock = current_stock + ? WHERE product_id = ? AND batch_no = ?");
 
             foreach ($validated as $vi) {
                 // Batch it was sold from; if that batch no longer exists (DEFAULT / renamed) -> latest batch
@@ -575,6 +616,11 @@ if ($search !== '') {
             JOIN products p_sub ON p_sub.id = sri_sub.product_id 
             WHERE p_sub.name LIKE :s5 OR p_sub.product_code LIKE :s6
         )
+        OR EXISTS (
+            SELECT 1 FROM sales_invoices si_sub
+            WHERE si_sub.id = COALESCE(NULLIF(sr.invoice_id, 0), sr.sale_id)
+              AND si_sub.invoice_no LIKE :s7
+        )
     )";
     $like = "%$search%";
     $params[':s1'] = $like;
@@ -585,6 +631,7 @@ if ($search !== '') {
     $params[':s_cust2'] = $like;
     $params[':s5'] = $like;
     $params[':s6'] = $like;
+    $params[':s7'] = $like;
 }
 
 if ($date_from !== '') {
@@ -616,7 +663,10 @@ if ($db_connected && $pdo) {
 
         $sql_list = "
             SELECT sr.*, 
-                   c.name as cust_name, c.shop_name as cust_shop
+                   c.name as cust_name, c.shop_name as cust_shop,
+                   (SELECT si_ref.invoice_no FROM sales_invoices si_ref
+                     WHERE si_ref.id = COALESCE(NULLIF(sr.invoice_id, 0), sr.sale_id)
+                     LIMIT 1) as ref_invoice_no
             FROM sale_returns sr
             LEFT JOIN customers c ON c.id = sr.customer_id
             WHERE $where_sql
@@ -811,7 +861,7 @@ require_once __DIR__ . '/../../includes/header.php';
         <form method="GET" action="sale_return.php" class="d-flex flex-wrap align-items-center gap-2 flex-grow-1">
             <div class="input-group input-group-sm" style="max-width: 320px;">
                 <span class="input-group-text bg-light text-muted border-end-0"><i class="fa-solid fa-search"></i></span>
-                <input type="text" name="search" class="form-control border-start-0" placeholder="Search voucher, customer, remarks..." value="<?= htmlspecialchars($search) ?>">
+                <input type="text" name="search" class="form-control border-start-0" placeholder="Search voucher, invoice no, customer, remarks..." value="<?= htmlspecialchars($search) ?>">
             </div>
             <div class="d-flex align-items-center gap-1">
                 <input type="date" name="date_from" class="form-control form-control-sm" style="width: 140px;" value="<?= htmlspecialchars($date_from) ?>" title="From Date">
@@ -903,6 +953,11 @@ require_once __DIR__ . '/../../includes/header.php';
                             <!-- Voucher No (Only Return #, No Customer Name) -->
                             <td class="text-nowrap">
                                 <span class="font-monospace fw-bold text-danger fs-6"><?= htmlspecialchars($rr['return_no']) ?></span>
+                                <?php if (!empty($rr['ref_invoice_no'])): ?>
+                                    <div class="small text-muted mt-1" title="Original Sales Invoice">
+                                        <i class="fa-solid fa-file-invoice me-1"></i>Inv: <span class="font-monospace text-dark"><?= htmlspecialchars($rr['ref_invoice_no']) ?></span>
+                                    </div>
+                                <?php endif; ?>
                             </td>
 
                             <!-- Date -->
@@ -1154,6 +1209,21 @@ require_once __DIR__ . '/../../includes/header.php';
 
                 <!-- Modal Body -->
                 <div class="modal-body p-4">
+
+                    <!-- Quick Find: Search directly by Invoice Number -->
+                    <div class="mb-3 p-3 rounded-3 border border-success-subtle" style="background: #f3fbf6;">
+                        <label class="form-label small fw-bold text-success mb-1">
+                            <i class="fa-solid fa-magnifying-glass me-1"></i> Quick Find by Invoice No
+                        </label>
+                        <div class="product-search-box">
+                            <div class="input-group">
+                                <span class="input-group-text bg-white text-success"><i class="fa-solid fa-file-invoice"></i></span>
+                                <input type="text" id="rifInvoiceSearch" class="form-control fw-semibold font-monospace" placeholder="Type sales invoice number (e.g. INV-0012) and press Enter..." autocomplete="off">
+                            </div>
+                            <div id="rifInvoiceDropdown" class="product-results-dropdown d-none"></div>
+                        </div>
+                        <div class="small text-muted mt-1">Or search by customer below and pick the invoice from their list.</div>
+                    </div>
 
                     <!-- Step 1: Customer -->
                     <div class="row g-3 mb-3">
@@ -1714,6 +1784,10 @@ require_once __DIR__ . '/../../includes/header.php';
         document.getElementById('rif_invoice_id').value = '';
         document.getElementById('rif_customer_id').value = customerId > 0 ? customerId : '';
         document.getElementById('rifSelectedCustomer').textContent = '';
+        const rifInvSearchEl = document.getElementById('rifInvoiceSearch');
+        if (rifInvSearchEl) rifInvSearchEl.value = '';
+        const rifInvDropEl = document.getElementById('rifInvoiceDropdown');
+        if (rifInvDropEl) { rifInvDropEl.classList.add('d-none'); rifInvDropEl.innerHTML = ''; }
         document.getElementById('rifInvoiceList').innerHTML = '<div class="p-3 text-muted small">Select a customer to view their invoices.</div>';
         document.getElementById('rifItemsWrapper').classList.add('d-none');
         document.getElementById('rifItemsBody').innerHTML = '';
@@ -1788,7 +1862,7 @@ require_once __DIR__ . '/../../includes/header.php';
             .catch(() => {});
     }
 
-    function loadCustomerInvoices(customerId) {
+    function loadCustomerInvoices(customerId, preselectInvoiceId) {
         document.getElementById('rif_invoice_id').value = '';
         document.getElementById('rifItemsWrapper').classList.add('d-none');
         document.getElementById('rifItemsBody').innerHTML = '';
@@ -1805,6 +1879,7 @@ require_once __DIR__ . '/../../includes/header.php';
                     return;
                 }
                 box.innerHTML = '';
+                let preselectFound = false;
                 list.forEach(inv => {
                     const btn = document.createElement('button');
                     btn.type = 'button';
@@ -1822,11 +1897,105 @@ require_once __DIR__ . '/../../includes/header.php';
                         </div>`;
                     btn.addEventListener('click', () => selectRifInvoice(inv.id, btn));
                     box.appendChild(btn);
+
+                    // Invoice chosen via "Quick Find by Invoice No" -> auto select it
+                    if (preselectInvoiceId && parseInt(inv.id) === parseInt(preselectInvoiceId)) {
+                        selectRifInvoice(inv.id, btn);
+                        btn.scrollIntoView({ block: 'nearest' });
+                        preselectFound = true;
+                    }
                 });
+
+                // Older invoice not in the recent list -> still load its items directly
+                if (preselectInvoiceId && !preselectFound) {
+                    selectRifInvoice(preselectInvoiceId, null);
+                }
             })
             .catch(() => {
                 box.innerHTML = '<div class="p-3 text-danger small">Failed to load invoices.</div>';
             });
+    }
+
+    // ---- Quick Find by Invoice No ----
+    let rifInvoiceSearchTimeout = null;
+    let rifInvoiceResults = [];
+
+    function rifSearchInvoices(query, autoPickExact) {
+        const dd = document.getElementById('rifInvoiceDropdown');
+        if (!dd) return;
+        if (query === '') {
+            dd.classList.add('d-none');
+            dd.innerHTML = '';
+            rifInvoiceResults = [];
+            return;
+        }
+        dd.innerHTML = '<div class="p-3 text-muted small"><i class="fa-solid fa-spinner fa-spin me-1"></i> Searching invoices...</div>';
+        dd.classList.remove('d-none');
+
+        fetch('sale_return.php?action=search_invoice&q=' + encodeURIComponent(query))
+            .then(res => res.json())
+            .then(list => {
+                rifInvoiceResults = list || [];
+                dd.innerHTML = '';
+                if (rifInvoiceResults.length === 0) {
+                    dd.innerHTML = '<div class="p-3 text-muted text-center small"><i class="fa-solid fa-circle-exclamation me-1"></i> No invoice found matching "' + escapeHtml(query) + '".</div>';
+                    return;
+                }
+
+                // Enter pressed: exact match (or single result) is picked straight away
+                if (autoPickExact) {
+                    const exact = rifInvoiceResults.find(i => String(i.invoice_no).toLowerCase() === query.toLowerCase());
+                    const pick = exact || (rifInvoiceResults.length === 1 ? rifInvoiceResults[0] : null);
+                    if (pick) {
+                        rifPickInvoice(pick);
+                        return;
+                    }
+                }
+
+                rifInvoiceResults.forEach(inv => {
+                    const item = document.createElement('div');
+                    item.className = 'product-search-item';
+                    const custLabel = inv.cust_shop ? (inv.cust_shop + ' (' + inv.cust_name + ')') : (inv.cust_name || 'Customer');
+                    const returned = parseFloat(inv.returned_amount || 0);
+                    item.innerHTML = `
+                        <div class="d-flex justify-content-between align-items-center">
+                            <div>
+                                <strong class="text-danger font-monospace d-block">${escapeHtml(inv.invoice_no)}</strong>
+                                <small class="text-muted">${escapeHtml(custLabel)} &bull; ${escapeHtml(inv.invoice_date || '')}</small>
+                            </div>
+                            <div class="text-end small">
+                                <strong class="font-monospace text-dark d-block">Rs. ${parseFloat(inv.grand_total || 0).toFixed(2)}</strong>
+                                <span class="badge bg-light text-secondary border">${parseInt(inv.item_count) || 0} items</span>
+                                ${returned > 0 ? '<span class="badge bg-warning-subtle text-warning-emphasis border ms-1">Returned: Rs. ' + returned.toFixed(2) + '</span>' : ''}
+                            </div>
+                        </div>`;
+                    item.addEventListener('click', () => rifPickInvoice(inv));
+                    dd.appendChild(item);
+                });
+            })
+            .catch(() => {
+                dd.innerHTML = '<div class="p-3 text-danger small">Failed to search invoices.</div>';
+            });
+    }
+
+    function rifPickInvoice(inv) {
+        const dd = document.getElementById('rifInvoiceDropdown');
+        if (dd) dd.classList.add('d-none');
+        document.getElementById('rifInvoiceSearch').value = inv.invoice_no;
+
+        const customerId = parseInt(inv.customer_id) || 0;
+        if (customerId <= 0) {
+            alert('Invoice ' + inv.invoice_no + ' is not linked to any customer, so it cannot be refunded by invoice. Please use Direct Return.');
+            return;
+        }
+
+        const label = inv.cust_shop ? (inv.cust_shop + ' (' + inv.cust_name + ')') : inv.cust_name;
+        document.getElementById('rif_customer_id').value = customerId;
+        document.getElementById('rifCustomerSearch').value = label;
+        document.getElementById('rifSelectedCustomer').textContent = 'Selected: ' + label;
+
+        // Load the customer's invoice list and auto-select this invoice
+        loadCustomerInvoices(customerId, inv.id);
     }
 
     function selectRifInvoice(invoiceId, btn) {
@@ -1952,6 +2121,37 @@ require_once __DIR__ . '/../../includes/header.php';
         document.addEventListener('click', function(e) {
             if (rifDrop && !rifDrop.contains(e.target) && e.target !== rifSearch) {
                 rifDrop.classList.add('d-none');
+            }
+        });
+
+        // Quick Find by Invoice No
+        const rifInvSearch = document.getElementById('rifInvoiceSearch');
+        const rifInvDrop = document.getElementById('rifInvoiceDropdown');
+        if (rifInvSearch) {
+            rifInvSearch.addEventListener('input', function() {
+                clearTimeout(rifInvoiceSearchTimeout);
+                const q = this.value.trim();
+                rifInvoiceSearchTimeout = setTimeout(() => rifSearchInvoices(q, false), 200);
+            });
+            rifInvSearch.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter') {
+                    // Do not submit the refund form; search and pick the invoice instead
+                    e.preventDefault();
+                    clearTimeout(rifInvoiceSearchTimeout);
+                    rifSearchInvoices(this.value.trim(), true);
+                } else if (e.key === 'Escape' && rifInvDrop) {
+                    rifInvDrop.classList.add('d-none');
+                }
+            });
+            rifInvSearch.addEventListener('focus', function() {
+                if (this.value.trim() !== '' && rifInvDrop && rifInvDrop.innerHTML !== '') {
+                    rifInvDrop.classList.remove('d-none');
+                }
+            });
+        }
+        document.addEventListener('click', function(e) {
+            if (rifInvDrop && !rifInvDrop.contains(e.target) && e.target !== rifInvSearch) {
+                rifInvDrop.classList.add('d-none');
             }
         });
 

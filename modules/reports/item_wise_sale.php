@@ -181,9 +181,9 @@ $ret_sql = "
     JOIN sale_return_items sri ON (sri.return_id = sr.id OR sri.sale_return_id = sr.id)
     LEFT JOIN sales_invoices si ON (si.id = sr.sale_id OR (sr.sale_id IS NOT NULL AND si.id = sr.invoice_id))
     LEFT JOIN products p ON p.id = sri.product_id
-    LEFT JOIN product_batches pb ON (pb.batch_no = sri.batch_no AND pb.product_id = sri.product_id)
+    -- No product_batches join here: the same batch_no can exist more than once per product,
+    -- which multiplied each return line (returned qty/amount/cost counted 2-3 times).
     LEFT JOIN customers c ON c.id = COALESCE(si.customer_id, sr.customer_id)
-    {$pi_cost_join}
     WHERE {$ret_where_sql}
     GROUP BY sri.product_id, p.product_code, p.name
 ";

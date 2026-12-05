@@ -4,6 +4,7 @@
  */
 require_once __DIR__ . '/../../config/config.php';
 require_once __DIR__ . '/../../config/database.php';
+require_once __DIR__ . '/../../includes/functions.php'; // adjustBatchStock()
 
 $id = intval($_GET['id'] ?? 0);
 
@@ -22,12 +23,12 @@ if ($db_connected && $pdo && $id > 0) {
             $items = $stmt_items->fetchAll();
 
             $stmt_revert_stock = $pdo->prepare("UPDATE products SET current_stock = GREATEST(0, current_stock - ?) WHERE id = ?");
-            $stmt_revert_batch = $pdo->prepare("UPDATE product_batches SET current_stock = GREATEST(0, current_stock - ?) WHERE product_id = ? AND batch_no = ?");
 
             foreach ($items as $it) {
                 $tot_qty = intval($it['quantity']) + intval($it['bonus_quantity']);
                 $stmt_revert_stock->execute([$tot_qty, $it['product_id']]);
-                $stmt_revert_batch->execute([$tot_qty, $it['product_id'], $it['batch_no']]);
+                // row by row: a batch number stored in two rows must not be reduced twice
+                adjustBatchStock($pdo, $it['product_id'], $it['batch_no'], -(int)$tot_qty);
             }
 
             $sup_id = intval($pur['supplier_id']);

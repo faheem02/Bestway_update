@@ -333,7 +333,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && (isset($_POST['save_purchas
                 // Check or insert batch
                 $stmt_chk_batch = $pdo->prepare("
                     SELECT id FROM product_batches 
-                    WHERE product_id = ? AND UPPER(TRIM(batch_no)) = UPPER(TRIM(?)) 
+                    WHERE product_id = ? AND UPPER(TRIM(batch_no)) = UPPER(TRIM(?))
+                    ORDER BY id ASC
                     LIMIT 1
                 ");
                 $stmt_upd_batch = $pdo->prepare("

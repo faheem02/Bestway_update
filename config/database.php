@@ -6,7 +6,9 @@ require_once __DIR__ . '/config.php';
 $db_host = 'localhost';
 $db_user = 'root';
 $db_pass = '';
-$db_name = 'bestwayyy';
+// $db_name = 'bestwayyy';
+$db_name = 'bestway_testing';
+
 
 $db_connected = false;
 $pdo = null;

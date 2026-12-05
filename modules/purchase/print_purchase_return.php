@@ -234,7 +234,7 @@ $logo_src  = file_exists($logo_file) ? 'data:image/png;base64,' . base64_encode(
                     <div class="text-muted text-uppercase small fw-bold mb-1" style="font-size: 10px;">Reference Details</div>
                     <div class="d-flex justify-content-between mb-1">
                         <span class="text-muted">Original Purchase Bill:</span>
-                        <strong class="text-dark font-monospace"><?= htmlspecialchars($purchase['bill_no'] ?? 'N/A') ?></strong>
+                        <strong class="text-dark font-monospace"><?= !empty($purchase['bill_no']) ? htmlspecialchars($purchase['bill_no']) : 'Direct Return (No Bill)' ?></strong>
                     </div>
                     <?php if (!empty($purchase['purchase_date'])): ?>
                         <div class="d-flex justify-content-between mb-1">

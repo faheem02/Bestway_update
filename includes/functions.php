@@ -956,11 +956,49 @@ if (!function_exists('returnBatchNo')) {
 }
 
 if (!function_exists('adjustBatchStock')) {
-    /** Adds (positive) or removes (negative) units on one batch of a product. */
-    function adjustBatchStock($pdo, $product_id, $batch_no, $delta) {
-        if ($batch_no === null || trim((string)$batch_no) === '' || (int)$delta === 0) return;
-        $pdo->prepare("UPDATE product_batches SET current_stock = GREATEST(0, current_stock + ?) WHERE product_id = ? AND batch_no = ?")
-            ->execute([(int)$delta, (int)$product_id, trim((string)$batch_no)]);
+    /**
+     * Adds (positive) or removes (negative) units on one batch of a product.
+     *
+     * The same batch number can exist in more than one product_batches row (separate lots with
+     * their own purchase price). Updating "WHERE product_id = ? AND batch_no = ?" changed EVERY
+     * such row, so a 30-unit return added 30 to each row and stock was counted twice.
+     *  - Adding:   goes into ONE row — $prefer_batch_id when it is that batch, otherwise the
+     *              first row (lowest id), which is the row purchases add their stock to.
+     *  - Removing: taken row by row (preferred row first, then lowest id), never below 0.
+     * Returns the units that could not be removed (0 normally).
+     */
+    function adjustBatchStock($pdo, $product_id, $batch_no, $delta, $prefer_batch_id = 0) {
+        if ($batch_no === null || trim((string)$batch_no) === '' || (int)$delta === 0) return 0;
+        $product_id = (int)$product_id;
+        $batch_no   = trim((string)$batch_no);
+        $delta      = (int)$delta;
+        $prefer     = (int)$prefer_batch_id;
+
+        $st = $pdo->prepare("SELECT id, current_stock FROM product_batches
+                             WHERE product_id = ? AND batch_no = ?
+                             ORDER BY (id = ?) DESC, id ASC
+                             FOR UPDATE");
+        $st->execute([$product_id, $batch_no, $prefer]);
+        $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+        if (empty($rows)) return $delta < 0 ? -$delta : 0;
+
+        if ($delta > 0) {
+            $pdo->prepare("UPDATE product_batches SET current_stock = current_stock + ? WHERE id = ?")
+                ->execute([$delta, (int)$rows[0]['id']]);
+            return 0;
+        }
+
+        $left = -$delta;
+        $upd  = $pdo->prepare("UPDATE product_batches SET current_stock = current_stock - ? WHERE id = ?");
+        foreach ($rows as $r) {
+            if ($left <= 0) break;
+            $take = min($left, max(0, (int)$r['current_stock']));
+            if ($take > 0) {
+                $upd->execute([$take, (int)$r['id']]);
+                $left -= $take;
+            }
+        }
+        return $left;
     }
 }
 

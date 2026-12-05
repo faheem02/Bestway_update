@@ -82,7 +82,18 @@ if ($db_connected && $pdo) {
                 s.company_name as supplier_company,
                 COUNT(pi.id) as item_count,
                 SUM(pi.quantity + pi.bonus_quantity) as total_packs_received,
-                SUM(pi.quantity * pi.purchase_price) as gross_amount
+                SUM(pi.quantity * pi.purchase_price) as gross_amount,
+                COALESCE((
+                    SELECT SUM(pri.quantity)
+                    FROM purchase_return_items pri
+                    JOIN purchase_returns pr ON pr.id = pri.purchase_return_id
+                    WHERE pr.purchase_id = p.id AND pr.status <> 'Cancelled'
+                ), 0) AS total_units_returned,
+                COALESCE((
+                    SELECT SUM(pr.total_amount)
+                    FROM purchase_returns pr
+                    WHERE pr.purchase_id = p.id AND pr.status <> 'Cancelled'
+                ), 0) AS total_amount_returned
             FROM purchases p
             LEFT JOIN suppliers s ON p.supplier_id = s.id
             LEFT JOIN purchase_items pi ON pi.purchase_id = p.id
@@ -104,16 +115,22 @@ $tot_grand = 0;
 $tot_paid = 0;
 $tot_balance = 0;
 $tot_packs = 0;
+$tot_returned_packs = 0;
+$tot_returned_amount = 0;
 
 foreach ($purchases_list as $row) {
     $tot_gross += floatval($row['gross_amount'] ?? 0);
     $item_disc = max(0, floatval($row['gross_amount'] ?? 0) - floatval($row['subtotal'] ?? 0));
     $bill_disc = floatval($row['discount_amount'] ?? 0);
     $tot_discount += ($item_disc + $bill_disc);
-    $tot_grand += floatval($row['grand_total'] ?? 0);
+    $ret_amt = floatval($row['total_amount_returned'] ?? 0);
+    $tot_returned_amount += $ret_amt;
+    $tot_grand += max(0, floatval($row['grand_total'] ?? 0) - $ret_amt);
     $tot_paid += floatval($row['paid_amount'] ?? 0);
     $tot_balance += floatval($row['balance_amount'] ?? 0);
-    $tot_packs += intval($row['total_packs_received'] ?? 0);
+    $ret_u = intval($row['total_units_returned'] ?? 0);
+    $tot_returned_packs += $ret_u;
+    $tot_packs += max(0, intval($row['total_packs_received'] ?? 0) - $ret_u);
 }
 ?>
 <!DOCTYPE html>
@@ -319,10 +336,27 @@ foreach ($purchases_list as $row) {
                                     <small class="text-muted"><?= htmlspecialchars($pur['supplier_company']) ?></small>
                                 <?php endif; ?>
                             </td>
-                            <td class="text-center font-monospace"><?= number_format($pur['total_packs_received']) ?></td>
+                            <?php
+                                $pur_packs = intval($pur['total_packs_received']);
+                                $pur_ret_packs = intval($pur['total_units_returned'] ?? 0);
+                                $pur_net_packs = max(0, $pur_packs - $pur_ret_packs);
+                                $pur_ret_amt = floatval($pur['total_amount_returned'] ?? 0);
+                                $pur_net_grand = max(0, $i_grand - $pur_ret_amt);
+                            ?>
+                            <td class="text-center font-monospace">
+                                <strong><?= number_format($pur_net_packs) ?></strong>
+                                <?php if ($pur_ret_packs > 0): ?>
+                                    <br><small class="text-danger">(-<?= $pur_ret_packs ?> ret)</small>
+                                <?php endif; ?>
+                            </td>
                             <td class="text-end font-monospace"><?= number_format($i_gross, 2) ?></td>
                             <td class="text-end font-monospace text-success"><?= ($i_tot_disc > 0) ? number_format($i_tot_disc, 2) : '-' ?></td>
-                            <td class="text-end font-monospace fw-bold"><?= number_format($i_grand, 2) ?></td>
+                            <td class="text-end font-monospace fw-bold">
+                                <?= number_format($pur_net_grand, 2) ?>
+                                <?php if ($pur_ret_amt > 0): ?>
+                                    <br><small class="text-danger" style="font-size: 9.5px;">(-<?= number_format($pur_ret_amt, 2) ?>)</small>
+                                <?php endif; ?>
+                            </td>
                             <td class="text-end font-monospace text-success"><?= number_format($i_paid, 2) ?></td>
                             <td class="text-end font-monospace text-danger fw-bold"><?= ($i_bal > 0) ? number_format($i_bal, 2) : '0.00' ?></td>
                             <td class="text-center">

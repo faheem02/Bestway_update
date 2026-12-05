@@ -44,6 +44,12 @@ if ($db_connected && $pdo) {
 $purchase_id = intval($return_data['purchase_id'] ?? 0);
 $supplier_id = intval($return_data['supplier_id'] ?? 0);
 
+// Direct returns (no purchase bill) are edited batch-wise on their own page
+if ($purchase_id <= 0) {
+    header("Location: direct_purchase_return.php?edit=" . $id);
+    exit;
+}
+
 // Fetch Original Purchase Bill
 $selected_purchase = null;
 if ($purchase_id > 0) {
@@ -87,10 +93,16 @@ try {
         SELECT pri.purchase_item_id, pri.product_id, COALESCE(SUM(pri.quantity), 0) AS returned_qty
         FROM purchase_return_items pri
         JOIN purchase_returns pr ON pr.id = pri.purchase_return_id
-        WHERE pr.purchase_id = ? AND pr.id != ?
+        WHERE pr.id != ?
+          AND (
+                pr.purchase_id = ?
+                -- Direct returns (no bill) that took stock from this bill's lines
+             OR ((pr.purchase_id IS NULL OR pr.purchase_id = 0)
+                 AND pri.purchase_item_id IN (SELECT pi2.id FROM purchase_items pi2 WHERE pi2.purchase_id = ?))
+          )
         GROUP BY pri.purchase_item_id, pri.product_id
     ");
-    $stmt_other->execute([$purchase_id, $id]);
+    $stmt_other->execute([$id, $purchase_id, $purchase_id]);
     while ($row_o = $stmt_other->fetch(PDO::FETCH_ASSOC)) {
         $k = !empty($row_o['purchase_item_id']) ? intval($row_o['purchase_item_id']) : intval($row_o['product_id']);
         $other_returns_map[$k] = intval($row_o['returned_qty']);
@@ -120,13 +132,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_return'])) {
                 $prev_items = $stmt_prev_items->fetchAll(PDO::FETCH_ASSOC);
 
                 $stmt_revert_stock = $pdo->prepare("UPDATE products SET current_stock = current_stock + ? WHERE id = ?");
-                $stmt_revert_batch = $pdo->prepare("UPDATE product_batches SET current_stock = current_stock + ? WHERE product_id = ? AND batch_no = ?");
 
                 foreach ($prev_items as $pi) {
                     if ($pi['product_id'] > 0) {
                         $stmt_revert_stock->execute([$pi['quantity'], $pi['product_id']]);
                         if (!empty($pi['batch_no'])) {
-                            $stmt_revert_batch->execute([$pi['quantity'], $pi['product_id'], $pi['batch_no']]);
+                            // into one row only (a batch number can exist in two rows)
+                            adjustBatchStock($pdo, $pi['product_id'], $pi['batch_no'], (int)$pi['quantity']);
                         }
                     }
                 }
@@ -196,7 +208,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_return'])) {
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ");
                 $stmt_sub_stock = $pdo->prepare("UPDATE products SET current_stock = GREATEST(0, current_stock - ?) WHERE id = ?");
-                $stmt_sub_batch = $pdo->prepare("UPDATE product_batches SET current_stock = GREATEST(0, current_stock - ?) WHERE product_id = ? AND batch_no = ?");
 
                 foreach ($validated_return_items as $v) {
                     $stmt_pr_item->execute([
@@ -207,7 +218,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_return'])) {
                     if ($v['product_id'] > 0) {
                         $stmt_sub_stock->execute([$v['quantity'], $v['product_id']]);
                         if (!empty($v['batch_no'])) {
-                            $stmt_sub_batch->execute([$v['quantity'], $v['product_id'], $v['batch_no']]);
+                            // row by row: a batch number stored in two rows must not be reduced twice
+                            adjustBatchStock($pdo, $v['product_id'], $v['batch_no'], -(int)$v['quantity']);
                         }
                     }
                 }
