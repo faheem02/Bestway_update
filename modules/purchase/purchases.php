@@ -32,12 +32,12 @@ if (isset($_GET['action']) && $_GET['action'] === 'delete' && !empty($_GET['id']
                 $items = $stmt_items->fetchAll();
 
                 $stmt_revert_stock = $pdo->prepare("UPDATE products SET current_stock = GREATEST(0, current_stock - ?) WHERE id = ?");
+                $stmt_revert_batch = $pdo->prepare("UPDATE product_batches SET current_stock = GREATEST(0, current_stock - ?) WHERE product_id = ? AND batch_no = ?");
 
                 foreach ($items as $it) {
                     $tot_qty = intval($it['quantity']) + intval($it['bonus_quantity']);
                     $stmt_revert_stock->execute([$tot_qty, $it['product_id']]);
-                    // row by row: a batch number stored in two rows must not be reduced twice
-                    adjustBatchStock($pdo, $it['product_id'], $it['batch_no'], -(int)$tot_qty);
+                    $stmt_revert_batch->execute([$tot_qty, $it['product_id'], $it['batch_no']]);
                 }
 
                 // 2. Revert Supplier Balance
@@ -150,6 +150,7 @@ if ($db_connected && $pdo) {
                 COUNT(pi.id) as item_count,
                 COUNT(DISTINCT pi.batch_no) as batch_count,
                 SUM(pi.quantity + pi.bonus_quantity) as total_packs_received,
+                SUM(pi.quantity * pi.purchase_price) as gross_amount
                 SUM(pi.quantity * pi.purchase_price) as gross_amount,
                 COALESCE((
                     SELECT SUM(pri.quantity)
@@ -521,6 +522,7 @@ if ($db_connected && $pdo) {
                             </td>
 
                             <td class="text-center">
+                                <span class="fw-bold text-dark"><?= number_format($pur['total_packs_received'] ?? 0) ?> Pcs</span>
                                 <?php
                                     $orig_packs = intval($pur['total_packs_received'] ?? 0);
                                     $ret_packs  = intval($pur['total_units_returned'] ?? 0);
@@ -535,6 +537,7 @@ if ($db_connected && $pdo) {
                                     </div>
                                 <?php endif; ?>
                                 <?php if (!empty($pur['batch_count']) && $pur['batch_count'] > 0): ?>
+                                    <div>
                                     <div class="mt-1">
                                         <span class="badge bg-light text-secondary border font-monospace" style="font-size:0.70rem;">
                                             <i class="fas fa-tags text-muted mr-1"></i><?= $pur['batch_count'] ?> <?= $pur['batch_count'] == 1 ? 'Batch' : 'Batches' ?>
@@ -573,6 +576,7 @@ if ($db_connected && $pdo) {
                                     $net_grand  = max(0, $orig_grand - $ret_amt);
                                 ?>
                                 <span class="fw-bold text-dark fs-6 font-monospace">
+                                    Rs. <?= number_format($pur['grand_total'], 2) ?>
                                     Rs. <?= number_format($net_grand, 2) ?>
                                 </span>
                                 <?php if ($ret_amt > 0): ?>
@@ -626,6 +630,7 @@ if ($db_connected && $pdo) {
                                         <i class="fa-solid fa-print text-success"></i>
                                     </a>
 
+                                    <!-- 3. Edit Purchase -->
                                     <!-- 3. Purchase Return against this Bill -->
                                     <a href="purchase_return.php?purchase_id=<?= $pur['id'] ?>" class="action-btn" style="background:#fef2f2; border-color:#fecaca; color:#dc2626;" title="Purchase Return (Debit Note)">
                                         <i class="fa-solid fa-undo"></i>

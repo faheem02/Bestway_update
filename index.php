@@ -1,4 +1,163 @@
 <?php
+require_once __DIR__ . '/config/config.php';
+require_once __DIR__ . '/config/database.php';
+require_once __DIR__ . '/includes/functions.php';
+
+// AJAX Endpoint for Clickable Quick Stats Modal
+if (isset($_GET['ajax_stat'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!isset($_SESSION['logged_in']) || $_SESSION['logged_in'] !== true || !isAdmin()) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'message' => 'Unauthorized']);
+        exit;
+    }
+
+    $stat = trim($_GET['ajax_stat'] ?? '');
+    $filter = trim($_GET['filter'] ?? '');
+    $today_ajax = date('Y-m-d');
+    $response = ['success' => false, 'rows' => [], 'summary' => []];
+
+    if (!empty($pdo) && $db_connected) {
+        try {
+            if ($stat === 'products') {
+                $cnt_row = $pdo->query("
+                    SELECT
+                        COUNT(*) AS all_cnt,
+                        SUM(CASE WHEN current_stock > reorder_level THEN 1 ELSE 0 END) AS in_stock_cnt,
+                        SUM(CASE WHEN current_stock > 0 AND current_stock <= reorder_level THEN 1 ELSE 0 END) AS low_stock_cnt,
+                        SUM(CASE WHEN current_stock <= 0 THEN 1 ELSE 0 END) AS out_of_stock_cnt,
+                        SUM(CASE WHEN current_stock <= reorder_level THEN 1 ELSE 0 END) AS alerts_cnt
+                    FROM products
+                    WHERE status = 'Active'
+                ")->fetch(PDO::FETCH_ASSOC);
+
+                $cond = "p.status = 'Active'";
+                $order = "p.name ASC";
+                if ($filter === 'low_stock') {
+                    $cond .= " AND p.current_stock > 0 AND p.current_stock <= p.reorder_level";
+                    $order = "p.current_stock ASC, p.name ASC";
+                } elseif ($filter === 'out_of_stock') {
+                    $cond .= " AND p.current_stock <= 0";
+                    $order = "p.name ASC";
+                } elseif ($filter === 'alerts') {
+                    $cond .= " AND p.current_stock <= p.reorder_level";
+                    $order = "p.current_stock ASC, p.name ASC";
+                } elseif ($filter === 'in_stock') {
+                    $cond .= " AND p.current_stock > p.reorder_level";
+                    $order = "p.name ASC";
+                }
+
+                $stmt = $pdo->query("
+                    SELECT p.id, p.product_code, p.name, p.current_stock, p.reorder_level,
+                           COALESCE(NULLIF(p.trade_price, 0), p.purchase_price, 0) AS unit_price,
+                           COALESCE(c.name, '-') AS company_name,
+                           COALESCE(cat.name, '-') AS category_name
+                    FROM products p
+                    LEFT JOIN companies c ON p.company_id = c.id
+                    LEFT JOIN categories cat ON p.category_id = cat.id
+                    WHERE {$cond}
+                    ORDER BY {$order}
+                    LIMIT 500
+                ");
+                $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+                foreach ($rows as &$r) {
+                    $stk = (int)$r['current_stock'];
+                    $reo = (int)$r['reorder_level'];
+                    $r['current_stock'] = $stk;
+                    $r['reorder_level'] = $reo;
+                    $r['unit_price'] = (float)$r['unit_price'];
+                    $r['stock_state'] = ($stk <= 0) ? 'out_of_stock' : (($stk <= $reo) ? 'low_stock' : 'in_stock');
+                }
+                unset($r);
+
+                $response = [
+                    'success' => true,
+                    'summary' => [
+                        'all' => (int)($cnt_row['all_cnt'] ?? 0),
+                        'in_stock' => (int)($cnt_row['in_stock_cnt'] ?? 0),
+                        'low_stock' => (int)($cnt_row['low_stock_cnt'] ?? 0),
+                        'out_of_stock' => (int)($cnt_row['out_of_stock_cnt'] ?? 0),
+                        'alerts' => (int)($cnt_row['alerts_cnt'] ?? 0),
+                    ],
+                    'rows' => $rows,
+                ];
+            } elseif ($stat === 'today_expenses') {
+                $stmt = $pdo->prepare("
+                    SELECT e.id, e.voucher_no, e.expense_date,
+                           COALESCE(NULLIF(ec.name, ''), NULLIF(e.expense_category, ''), 'General') AS category_name,
+                           COALESCE(NULLIF(e.title, ''), NULLIF(e.description, ''), '-') AS description,
+                           COALESCE(NULLIF(e.payee_name, ''), NULLIF(e.paid_to, ''), '-') AS payee_name,
+                           COALESCE(NULLIF(e.payment_method, ''), 'Cash') AS payment_method,
+                           e.amount
+                    FROM expenses e
+                    LEFT JOIN expense_categories ec ON e.category_id = ec.id
+                    WHERE DATE(e.expense_date) = :today
+                    ORDER BY e.id DESC
+                ");
+                $stmt->execute(['today' => $today_ajax]);
+                $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+                $tot = 0.0; $cash = 0.0; $bank = 0.0;
+                foreach ($rows as &$r) {
+                    $amt = (float)$r['amount'];
+                    $r['amount'] = $amt;
+                    $tot += $amt;
+                    if (strtolower($r['payment_method']) === 'cash') $cash += $amt;
+                    else $bank += $amt;
+                }
+                unset($r);
+                $response = [
+                    'success' => true,
+                    'summary' => ['total' => $tot, 'cash' => $cash, 'bank' => $bank, 'count' => count($rows), 'today' => $today_ajax],
+                    'rows' => $rows,
+                ];
+            } elseif ($stat === 'supplier_payables') {
+                $stmt = $pdo->query("
+                    SELECT id, supplier_code, name, company_name, phone, current_balance
+                    FROM suppliers
+                    WHERE current_balance > 0
+                    ORDER BY current_balance DESC, name ASC
+                ");
+                $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+                $tot = 0.0;
+                foreach ($rows as &$r) {
+                    $r['current_balance'] = (float)$r['current_balance'];
+                    $tot += $r['current_balance'];
+                }
+                unset($r);
+                $response = [
+                    'success' => true,
+                    'summary' => ['total' => $tot, 'count' => count($rows)],
+                    'rows' => $rows,
+                ];
+            } elseif ($stat === 'market_receivables') {
+                $stmt = $pdo->query("
+                    SELECT id, customer_code, name, shop_name, area, phone, current_balance
+                    FROM customers
+                    WHERE current_balance > 0
+                    ORDER BY current_balance DESC, name ASC
+                ");
+                $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+                $tot = 0.0;
+                foreach ($rows as &$r) {
+                    $r['current_balance'] = (float)$r['current_balance'];
+                    $tot += $r['current_balance'];
+                }
+                unset($r);
+                $response = [
+                    'success' => true,
+                    'summary' => ['total' => $tot, 'count' => count($rows)],
+                    'rows' => $rows,
+                ];
+            }
+        } catch (Exception $e) {
+            $response = ['success' => false, 'message' => $e->getMessage()];
+        }
+    }
+
+    echo json_encode($response, JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
 $page_title = "Wholesale Executive Dashboard";
 require_once __DIR__ . '/includes/header.php';
 
@@ -19,6 +178,8 @@ $total_payables = 0.00;
 $cash_in_hand = 0.00;
 $total_products_count = 0;
 $low_stock_count = 0;
+$out_of_stock_count = 0;
+$low_stock_alert_total = 0;
 $low_stock_products = [];
 $near_expiry_count = 0;
 $near_expiry_batches = [];
@@ -166,16 +327,27 @@ if (!empty($pdo) && $db_connected) {
         }
     } catch (Exception $e) {}
 
-    // 8. Low Stock Products (Below Reorder Level)
+    // 8. Low Stock & Out of Stock Products (Accurate Full Counts + Top 6 Preview)
     try {
+        $stmt_cnt = $pdo->query("SELECT
+                                    SUM(CASE WHEN current_stock > 0 AND current_stock <= reorder_level THEN 1 ELSE 0 END) as low_cnt,
+                                    SUM(CASE WHEN current_stock <= 0 THEN 1 ELSE 0 END) as out_cnt,
+                                    COUNT(*) as alert_total
+                                 FROM products
+                                 WHERE current_stock <= reorder_level AND status = 'Active'");
+        if ($c_res = $stmt_cnt->fetch()) {
+            $low_stock_count = (int)($c_res['low_cnt'] ?? 0);
+            $out_of_stock_count = (int)($c_res['out_cnt'] ?? 0);
+            $low_stock_alert_total = (int)($c_res['alert_total'] ?? 0);
+        }
+
         $stmt = $pdo->query("SELECT p.*, c.name as company_name, cat.name as category_name 
                              FROM products p 
                              LEFT JOIN companies c ON p.company_id = c.id 
                              LEFT JOIN categories cat ON p.category_id = cat.id 
                              WHERE p.current_stock <= p.reorder_level AND p.status = 'Active'
-                             ORDER BY p.current_stock ASC LIMIT 6");
+                             ORDER BY p.current_stock ASC, p.name ASC LIMIT 6");
         $low_stock_products = $stmt->fetchAll();
-        $low_stock_count = count($low_stock_products);
     } catch (Exception $e) {}
 
     // 9. Near Expiry Batches (< 90 Days)
@@ -498,50 +670,85 @@ $chart_recovery_values = array_values($recovery_chart_data);
         <!-- Stats Summary -->
         <div class="col-xl-4 mb-3">
           <div class="card h-100">
-            <div class="card-header">
+            <div class="card-header d-flex align-items-center justify-content-between">
               <h6 class="mb-0"><i class="fas fa-tachometer-alt text-success mr-2"></i>Quick Stats</h6>
+              <small class="text-muted">Click to view details</small>
             </div>
             <div class="card-body p-0">
+              <style>
+                .quick-stat-item {
+                  cursor: pointer;
+                  transition: background-color 0.15s ease;
+                  user-select: none;
+                }
+                .quick-stat-item:hover {
+                  background-color: #f1f5f9;
+                }
+                .quick-stat-item .qs-chevron {
+                  font-size: 0.72rem;
+                  color: #94a3b8;
+                  margin-left: 8px;
+                  transition: transform 0.15s ease, color 0.15s ease;
+                }
+                .quick-stat-item:hover .qs-chevron {
+                  transform: translateX(3px);
+                  color: #334155;
+                }
+              </style>
               <div class="activity-list">
-                <div class="activity-item">
+                <div class="activity-item quick-stat-item" role="button" tabindex="0" onclick="openQuickStatModal('products', 'all')" title="Click to view all active products">
                   <div class="activity-dot dot-in"><i class="fas fa-box"></i></div>
                   <div class="flex-grow-1">
                     <div class="activity-text">Total Products</div>
                     <div class="activity-date">Active in system</div>
                   </div>
                   <div class="activity-amount text-primary"><?= number_format($total_products_count) ?></div>
+                  <i class="fas fa-chevron-right qs-chevron"></i>
                 </div>
-                <div class="activity-item">
+                <div class="activity-item quick-stat-item" role="button" tabindex="0" onclick="openQuickStatModal('products', 'low_stock')" title="Click to view low stock products">
                   <div class="activity-dot" style="background:#f59e0b;"><i class="fas fa-exclamation-triangle"></i></div>
                   <div class="flex-grow-1">
                     <div class="activity-text">Low Stock Items</div>
                     <div class="activity-date">Below reorder level</div>
                   </div>
-                  <div class="activity-amount text-warning"><?= $low_stock_count ?></div>
+                  <div class="activity-amount text-warning"><?= number_format($low_stock_count) ?></div>
+                  <i class="fas fa-chevron-right qs-chevron"></i>
                 </div>
-                <div class="activity-item">
+                <div class="activity-item quick-stat-item" role="button" tabindex="0" onclick="openQuickStatModal('products', 'out_of_stock')" title="Click to view out of stock products">
+                  <div class="activity-dot" style="background:#dc2626;"><i class="fas fa-times-circle"></i></div>
+                  <div class="flex-grow-1">
+                    <div class="activity-text">Out of Stock</div>
+                    <div class="activity-date">Zero stock items</div>
+                  </div>
+                  <div class="activity-amount text-danger"><?= number_format($out_of_stock_count) ?></div>
+                  <i class="fas fa-chevron-right qs-chevron"></i>
+                </div>
+                <div class="activity-item quick-stat-item" role="button" tabindex="0" onclick="openQuickStatModal('today_expenses')" title="Click to view today's expenses">
                   <div class="activity-dot dot-out"><i class="fas fa-file-invoice-dollar"></i></div>
                   <div class="flex-grow-1">
                     <div class="activity-text">Today Expenses</div>
                     <div class="activity-date">Cash + Bank</div>
                   </div>
                   <div class="activity-amount text-danger"><?= format_currency($today_expenses) ?></div>
+                  <i class="fas fa-chevron-right qs-chevron"></i>
                 </div>
-                <div class="activity-item">
+                <div class="activity-item quick-stat-item" role="button" tabindex="0" onclick="openQuickStatModal('supplier_payables')" title="Click to view supplier payables breakdown">
                   <div class="activity-dot dot-in"><i class="fas fa-truck-loading"></i></div>
                   <div class="flex-grow-1">
                     <div class="activity-text">Supplier Payables</div>
                     <div class="activity-date">Outstanding balance</div>
                   </div>
                   <div class="activity-amount text-danger"><?= format_currency($total_payables) ?></div>
+                  <i class="fas fa-chevron-right qs-chevron"></i>
                 </div>
-                <div class="activity-item">
+                <div class="activity-item quick-stat-item" role="button" tabindex="0" onclick="openQuickStatModal('market_receivables')" title="Click to view customer receivables breakdown">
                   <div class="activity-dot" style="background:#6366f1;"><i class="fas fa-university"></i></div>
                   <div class="flex-grow-1">
                     <div class="activity-text">Market Receivables</div>
                     <div class="activity-date">Customer balance due</div>
                   </div>
                   <div class="activity-amount text-primary"><?= format_currency($total_receivables) ?></div>
+                  <i class="fas fa-chevron-right qs-chevron"></i>
                 </div>
               </div>
             </div>
@@ -557,10 +764,22 @@ $chart_recovery_values = array_values($recovery_chart_data);
         <div class="col-xl-6 mb-4">
           <div class="card h-100">
             <div class="card-header d-flex align-items-center justify-content-between">
-              <h6 class="mb-0"><i class="fas fa-exclamation-triangle text-warning mr-2"></i>Low Stock Alert</h6>
-              <a href="<?= BASE_URL ?>modules/purchase/add_purchase.php" class="btn btn-warning btn-sm">
-                <i class="fas fa-cart-plus mr-1"></i> Order Stock
-              </a>
+              <h6 class="mb-0">
+                <i class="fas fa-exclamation-triangle text-warning mr-2"></i>Low Stock Alert
+                <?php if ($low_stock_alert_total > 0): ?>
+                  <span class="badge badge-warning ml-1"><?= number_format($low_stock_alert_total) ?></span>
+                <?php endif; ?>
+              </h6>
+              <div>
+                <?php if ($low_stock_alert_total > 0): ?>
+                  <button type="button" class="btn btn-outline-secondary btn-sm mr-1" onclick="openQuickStatModal('products', 'alerts')">
+                    <i class="fas fa-list mr-1"></i> View All
+                  </button>
+                <?php endif; ?>
+                <a href="<?= BASE_URL ?>modules/purchase/add_purchase.php" class="btn btn-warning btn-sm">
+                  <i class="fas fa-cart-plus mr-1"></i> Order Stock
+                </a>
+              </div>
             </div>
             <div class="card-body p-0">
               <div class="table-responsive">
@@ -582,9 +801,11 @@ $chart_recovery_values = array_values($recovery_chart_data);
                           </td>
                           <td><span class="badge badge-info"><?= htmlspecialchars($prod['company_name'] ?? '-') ?></span></td>
                           <td class="text-center">
-                            <strong class="<?= $prod['current_stock'] == 0 ? 'text-danger' : 'text-warning' ?>">
-                              <?= $prod['current_stock'] ?>
-                            </strong>
+                            <?php if ((int)$prod['current_stock'] <= 0): ?>
+                              <span class="badge badge-danger px-2 py-1">0 (Out)</span>
+                            <?php else: ?>
+                              <strong class="text-warning"><?= (int)$prod['current_stock'] ?></strong>
+                            <?php endif; ?>
                           </td>
                           <td class="text-center text-muted"><?= $prod['reorder_level'] ?></td>
                         </tr>
@@ -660,7 +881,369 @@ $chart_recovery_values = array_values($recovery_chart_data);
       </div>
 
 <?php if (isAdmin()): ?>
-<!-- Chart.js -->
+<!-- Quick Stats Detail Modal -->
+<div class="modal fade" id="quickStatModal" tabindex="-1" role="dialog" aria-labelledby="quickStatModalTitle" aria-hidden="true">
+  <div class="modal-dialog modal-xl modal-dialog-centered" role="document">
+    <div class="modal-content border-0 shadow-lg">
+      <div class="modal-header bg-light border-bottom py-3">
+        <div>
+          <h5 class="modal-title font-weight-bold mb-0" id="quickStatModalTitle">Quick Stat Details</h5>
+          <small class="text-muted" id="quickStatModalSubtitle"></small>
+        </div>
+        <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+          <span aria-hidden="true">&times;</span>
+        </button>
+      </div>
+      <div class="modal-body p-3">
+        <!-- Filter Tabs + Search Row -->
+        <div class="d-flex flex-wrap align-items-center justify-content-between mb-3" style="gap: 10px;">
+          <div id="quickStatModalTabs" class="d-flex flex-wrap" style="gap: 6px;"></div>
+          <div class="input-group input-group-sm" style="max-width: 280px;">
+            <div class="input-group-prepend">
+              <span class="input-group-text bg-white"><i class="fas fa-search text-muted"></i></span>
+            </div>
+            <input type="text" id="quickStatSearchInput" class="form-control" placeholder="Search in list..." autocomplete="off">
+          </div>
+        </div>
+
+        <!-- Summary Strip -->
+        <div id="quickStatSummaryBar" class="mb-3 d-none"></div>
+
+        <!-- Table Content -->
+        <div class="table-responsive border rounded" style="max-height: 54vh; overflow-y: auto;">
+          <table class="table table-hover table-sm mb-0" id="quickStatTable">
+            <thead class="thead-light" id="quickStatThead" style="position: sticky; top: 0; z-index: 2;"></thead>
+            <tbody id="quickStatTbody">
+              <tr><td class="text-center py-4 text-muted">Loading...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer bg-light py-2 d-flex justify-content-between align-items-center">
+        <div class="small text-muted" id="quickStatFooterCount"></div>
+        <div>
+          <a href="#" id="quickStatExtraBtn" class="btn btn-warning btn-sm mr-1 d-none"></a>
+          <a href="#" id="quickStatFullPageBtn" class="btn btn-primary btn-sm mr-1">
+            <i class="fas fa-external-link-alt mr-1"></i> Open Full Page
+          </a>
+          <button type="button" class="btn btn-secondary btn-sm" data-dismiss="modal">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Quick Stats Modal Script -->
+<script>
+(function () {
+    const BASE_URL = <?= json_encode(BASE_URL) ?>;
+    let currentRows = [];
+    let currentStatType = '';
+    let currentFilter = '';
+
+    function esc(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function fmtRs(val) {
+        return 'Rs. ' + Number(val || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function renderRows(searchTerm) {
+        const tbody = document.getElementById('quickStatTbody');
+        const footerCount = document.getElementById('quickStatFooterCount');
+        const q = (searchTerm || '').trim().toLowerCase();
+
+        const filtered = q === '' ? currentRows : currentRows.filter(function (row) {
+            return Object.values(row).some(function (v) {
+                return String(v == null ? '' : v).toLowerCase().indexOf(q) !== -1;
+            });
+        });
+
+        footerCount.textContent = 'Showing ' + filtered.length + ' of ' + currentRows.length + ' record(s)';
+
+        if (!filtered.length) {
+            const colCount = document.querySelectorAll('#quickStatThead th').length || 5;
+            tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="text-center py-4 text-muted">' +
+                '<i class="fas fa-inbox fa-2x mb-2 d-block text-secondary"></i>No matching records found.</td></tr>';
+            return;
+        }
+
+        let html = '';
+        if (currentStatType === 'products') {
+            filtered.forEach(function (r, idx) {
+                let statusBadge = '<span class="badge badge-success px-2 py-1">In Stock</span>';
+                let stockClass = 'text-success';
+                if (r.stock_state === 'out_of_stock') {
+                    statusBadge = '<span class="badge badge-danger px-2 py-1">Out of Stock</span>';
+                    stockClass = 'text-danger';
+                } else if (r.stock_state === 'low_stock') {
+                    statusBadge = '<span class="badge badge-warning px-2 py-1">Low Stock</span>';
+                    stockClass = 'text-warning';
+                }
+                html += '<tr>' +
+                    '<td class="text-center text-muted">' + (idx + 1) + '</td>' +
+                    '<td><strong class="text-dark">' + esc(r.name) + '</strong>' +
+                    (r.product_code ? '<br><small class="text-muted">' + esc(r.product_code) + '</small>' : '') + '</td>' +
+                    '<td><span class="badge badge-light border">' + esc(r.company_name) + '</span></td>' +
+                    '<td><small class="text-muted">' + esc(r.category_name) + '</small></td>' +
+                    '<td class="text-center font-weight-bold ' + stockClass + '">' + Number(r.current_stock).toLocaleString() + '</td>' +
+                    '<td class="text-center text-muted">' + Number(r.reorder_level).toLocaleString() + '</td>' +
+                    '<td class="text-center">' + statusBadge + '</td>' +
+                    '<td class="text-center text-nowrap">' +
+                        '<a href="' + BASE_URL + 'modules/product/product_batches.php?product_id=' + r.id + '" class="btn btn-xs btn-outline-info py-0 px-2 mr-1" title="View Batches"><i class="fas fa-layer-group"></i></a>' +
+                        '<a href="' + BASE_URL + 'modules/product/edit_product.php?id=' + r.id + '" class="btn btn-xs btn-outline-secondary py-0 px-2" title="Edit Product"><i class="fas fa-edit"></i></a>' +
+                    '</td>' +
+                '</tr>';
+            });
+        } else if (currentStatType === 'today_expenses') {
+            filtered.forEach(function (r, idx) {
+                const isCash = String(r.payment_method || '').toLowerCase() === 'cash';
+                const pmBadge = isCash
+                    ? '<span class="badge badge-success">Cash</span>'
+                    : '<span class="badge badge-info">' + esc(r.payment_method) + '</span>';
+                html += '<tr>' +
+                    '<td class="text-center text-muted">' + (idx + 1) + '</td>' +
+                    '<td class="font-weight-bold text-primary">' + esc(r.voucher_no || ('EXP-' + r.id)) + '</td>' +
+                    '<td><span class="badge badge-light border">' + esc(r.category_name) + '</span></td>' +
+                    '<td>' + esc(r.description) + '</td>' +
+                    '<td>' + esc(r.payee_name) + '</td>' +
+                    '<td class="text-center">' + pmBadge + '</td>' +
+                    '<td class="text-right font-weight-bold text-danger">' + fmtRs(r.amount) + '</td>' +
+                '</tr>';
+            });
+        } else if (currentStatType === 'supplier_payables') {
+            filtered.forEach(function (r, idx) {
+                html += '<tr>' +
+                    '<td class="text-center text-muted">' + (idx + 1) + '</td>' +
+                    '<td><strong class="text-dark">' + esc(r.name) + '</strong>' +
+                    (r.supplier_code ? '<br><small class="text-muted">' + esc(r.supplier_code) + '</small>' : '') + '</td>' +
+                    '<td>' + esc(r.company_name || '-') + '</td>' +
+                    '<td>' + esc(r.phone || '-') + '</td>' +
+                    '<td class="text-right font-weight-bold text-danger">' + fmtRs(r.current_balance) + '</td>' +
+                    '<td class="text-center text-nowrap">' +
+                        '<a href="' + BASE_URL + 'modules/supplier/supplier_ledger.php?id=' + r.id + '" class="btn btn-xs btn-outline-info py-0 px-2 mr-1" title="Supplier Ledger"><i class="fas fa-book mr-1"></i>Ledger</a>' +
+                        '<a href="' + BASE_URL + 'modules/supplier/pay_amount.php?supplier_id=' + r.id + '" class="btn btn-xs btn-outline-danger py-0 px-2" title="Pay Supplier"><i class="fas fa-money-bill-wave mr-1"></i>Pay</a>' +
+                    '</td>' +
+                '</tr>';
+            });
+        } else if (currentStatType === 'market_receivables') {
+            filtered.forEach(function (r, idx) {
+                html += '<tr>' +
+                    '<td class="text-center text-muted">' + (idx + 1) + '</td>' +
+                    '<td><strong class="text-dark">' + esc(r.name) + '</strong>' +
+                    (r.shop_name && r.shop_name !== r.name ? '<br><small class="text-muted">' + esc(r.shop_name) + '</small>' : '') + '</td>' +
+                    '<td>' + esc(r.area || '-') + '</td>' +
+                    '<td>' + esc(r.phone || '-') + '</td>' +
+                    '<td class="text-right font-weight-bold text-primary">' + fmtRs(r.current_balance) + '</td>' +
+                    '<td class="text-center text-nowrap">' +
+                        '<a href="' + BASE_URL + 'modules/customer/customer_ledger.php?id=' + r.id + '" class="btn btn-xs btn-outline-info py-0 px-2 mr-1" title="Customer Ledger"><i class="fas fa-book-open mr-1"></i>Ledger</a>' +
+                        '<a href="' + BASE_URL + 'modules/customer/receive_amount.php?customer_id=' + r.id + '" class="btn btn-xs btn-outline-success py-0 px-2" title="Receive Payment"><i class="fas fa-hand-holding-usd mr-1"></i>Receive</a>' +
+                    '</td>' +
+                '</tr>';
+            });
+        }
+
+        tbody.innerHTML = html;
+    }
+
+    window.openQuickStatModal = function (statType, filter) {
+        currentStatType = statType;
+        currentFilter = filter || '';
+        currentRows = [];
+
+        const titleEl = document.getElementById('quickStatModalTitle');
+        const subEl = document.getElementById('quickStatModalSubtitle');
+        const tabsEl = document.getElementById('quickStatModalTabs');
+        const summaryEl = document.getElementById('quickStatSummaryBar');
+        const theadEl = document.getElementById('quickStatThead');
+        const tbodyEl = document.getElementById('quickStatTbody');
+        const searchEl = document.getElementById('quickStatSearchInput');
+        const fullBtn = document.getElementById('quickStatFullPageBtn');
+        const extraBtn = document.getElementById('quickStatExtraBtn');
+
+        searchEl.value = '';
+        tabsEl.innerHTML = '';
+        summaryEl.innerHTML = '';
+        summaryEl.classList.add('d-none');
+        extraBtn.classList.add('d-none');
+
+        if (statType === 'products') {
+            const titles = {
+                all: ['<i class="fas fa-box text-primary mr-2"></i>All Active Products', 'Complete inventory stock status overview'],
+                in_stock: ['<i class="fas fa-check-circle text-success mr-2"></i>In Stock Products', 'Products above reorder level'],
+                low_stock: ['<i class="fas fa-exclamation-triangle text-warning mr-2"></i>Low Stock Products', 'Products below or at reorder level (stock > 0)'],
+                out_of_stock: ['<i class="fas fa-times-circle text-danger mr-2"></i>Out of Stock Products', 'Products currently at zero stock'],
+                alerts: ['<i class="fas fa-bell text-danger mr-2"></i>Stock Alerts (Low & Out of Stock)', 'All products needing reorder or restock']
+            };
+            const t = titles[currentFilter] || titles.all;
+            titleEl.innerHTML = t[0];
+            subEl.textContent = t[1];
+            theadEl.innerHTML = '<tr>' +
+                '<th class="text-center" style="width:42px;">#</th>' +
+                '<th>Product Name</th>' +
+                '<th>Company</th>' +
+                '<th>Category</th>' +
+                '<th class="text-center">Current Stock</th>' +
+                '<th class="text-center">Reorder</th>' +
+                '<th class="text-center">Status</th>' +
+                '<th class="text-center">Actions</th>' +
+            '</tr>';
+
+            let fullUrl = BASE_URL + 'modules/product/view_product_list.php';
+            if (currentFilter === 'low_stock' || currentFilter === 'alerts') fullUrl += '?stock_status=low_stock';
+            else if (currentFilter === 'out_of_stock') fullUrl += '?stock_status=out_of_stock';
+            else if (currentFilter === 'in_stock') fullUrl += '?stock_status=in_stock';
+            fullBtn.href = fullUrl;
+            fullBtn.innerHTML = '<i class="fas fa-external-link-alt mr-1"></i> Open Products Page';
+
+            extraBtn.href = BASE_URL + 'modules/purchase/add_purchase.php';
+            extraBtn.innerHTML = '<i class="fas fa-cart-plus mr-1"></i> Order Stock';
+            extraBtn.classList.remove('d-none');
+        } else if (statType === 'today_expenses') {
+            titleEl.innerHTML = '<i class="fas fa-file-invoice-dollar text-danger mr-2"></i>Today Expenses Breakdown';
+            subEl.textContent = 'All cash & bank expenses recorded today (' + <?= json_encode(date('d M Y')) ?> + ')';
+            theadEl.innerHTML = '<tr>' +
+                '<th class="text-center" style="width:42px;">#</th>' +
+                '<th>Voucher #</th>' +
+                '<th>Category</th>' +
+                '<th>Description</th>' +
+                '<th>Payee / Paid To</th>' +
+                '<th class="text-center">Method</th>' +
+                '<th class="text-right">Amount</th>' +
+            '</tr>';
+            const todayStr = <?= json_encode($today) ?>;
+            fullBtn.href = BASE_URL + 'modules/expense/expenses.php?from_date=' + todayStr + '&to_date=' + todayStr;
+            fullBtn.innerHTML = '<i class="fas fa-external-link-alt mr-1"></i> Open Expenses Page';
+
+            extraBtn.href = BASE_URL + 'modules/expense/add_expense.php';
+            extraBtn.innerHTML = '<i class="fas fa-plus mr-1"></i> Add Expense';
+            extraBtn.classList.remove('d-none');
+        } else if (statType === 'supplier_payables') {
+            titleEl.innerHTML = '<i class="fas fa-truck-loading text-danger mr-2"></i>Supplier Payables Breakdown';
+            subEl.textContent = 'Suppliers with outstanding payable balance';
+            theadEl.innerHTML = '<tr>' +
+                '<th class="text-center" style="width:42px;">#</th>' +
+                '<th>Supplier</th>' +
+                '<th>Company</th>' +
+                '<th>Phone</th>' +
+                '<th class="text-right">Payable Balance</th>' +
+                '<th class="text-center">Actions</th>' +
+            '</tr>';
+            fullBtn.href = BASE_URL + 'modules/supplier/suppliers.php';
+            fullBtn.innerHTML = '<i class="fas fa-external-link-alt mr-1"></i> Open Suppliers Page';
+
+            extraBtn.href = BASE_URL + 'modules/supplier/pay_amount.php';
+            extraBtn.innerHTML = '<i class="fas fa-money-bill-wave mr-1"></i> Pay Supplier';
+            extraBtn.classList.remove('d-none');
+        } else if (statType === 'market_receivables') {
+            titleEl.innerHTML = '<i class="fas fa-university text-primary mr-2"></i>Market Receivables Breakdown';
+            subEl.textContent = 'Customers with outstanding balance due';
+            theadEl.innerHTML = '<tr>' +
+                '<th class="text-center" style="width:42px;">#</th>' +
+                '<th>Customer / Shop</th>' +
+                '<th>Area</th>' +
+                '<th>Phone</th>' +
+                '<th class="text-right">Balance Due</th>' +
+                '<th class="text-center">Actions</th>' +
+            '</tr>';
+            fullBtn.href = BASE_URL + 'modules/customer/customers.php';
+            fullBtn.innerHTML = '<i class="fas fa-external-link-alt mr-1"></i> Open Customers Page';
+
+            extraBtn.href = BASE_URL + 'modules/customer/receive_amount.php';
+            extraBtn.innerHTML = '<i class="fas fa-hand-holding-usd mr-1"></i> Receive Cash';
+            extraBtn.classList.remove('d-none');
+        }
+
+        const colCount = document.querySelectorAll('#quickStatThead th').length || 5;
+        tbodyEl.innerHTML = '<tr><td colspan="' + colCount + '" class="text-center py-4 text-muted"><i class="fas fa-spinner fa-spin mr-2"></i>Loading details...</td></tr>';
+        document.getElementById('quickStatFooterCount').textContent = '';
+
+        if (window.jQuery && jQuery('#quickStatModal').modal) {
+            jQuery('#quickStatModal').modal('show');
+        }
+
+        const url = BASE_URL + 'index.php?ajax_stat=' + encodeURIComponent(statType) +
+            (currentFilter ? '&filter=' + encodeURIComponent(currentFilter) : '');
+
+        fetch(url, { credentials: 'same-origin' })
+            .then(function (res) { return res.json(); })
+            .then(function (data) {
+                if (!data || !data.success) {
+                    tbodyEl.innerHTML = '<tr><td colspan="' + colCount + '" class="text-center py-4 text-danger">Failed to load data.</td></tr>';
+                    return;
+                }
+
+                currentRows = data.rows || [];
+
+                if (statType === 'products' && data.summary) {
+                    const s = data.summary;
+                    const tabDefs = [
+                        { key: 'alerts', label: 'All Alerts', count: s.alerts, activeCls: 'btn-dark', idleCls: 'btn-outline-dark' },
+                        { key: 'low_stock', label: 'Low Stock', count: s.low_stock, activeCls: 'btn-warning', idleCls: 'btn-outline-warning' },
+                        { key: 'out_of_stock', label: 'Out of Stock', count: s.out_of_stock, activeCls: 'btn-danger', idleCls: 'btn-outline-danger' },
+                        { key: 'in_stock', label: 'In Stock', count: s.in_stock, activeCls: 'btn-success', idleCls: 'btn-outline-success' },
+                        { key: 'all', label: 'All Active', count: s.all, activeCls: 'btn-primary', idleCls: 'btn-outline-primary' }
+                    ];
+                    tabsEl.innerHTML = tabDefs.map(function (tb) {
+                        const isAct = (currentFilter || 'all') === tb.key;
+                        return '<button type="button" class="btn btn-sm ' + (isAct ? tb.activeCls : tb.idleCls) + '" onclick="openQuickStatModal(\'products\', \'' + tb.key + '\')">' +
+                            tb.label + ' <span class="badge badge-light ml-1">' + Number(tb.count || 0).toLocaleString() + '</span></button>';
+                    }).join('');
+                } else if (statType === 'today_expenses' && data.summary) {
+                    summaryEl.classList.remove('d-none');
+                    summaryEl.innerHTML =
+                        '<div class="d-flex flex-wrap" style="gap:8px;">' +
+                        '<span class="badge badge-danger p-2">Total: ' + fmtRs(data.summary.total) + '</span>' +
+                        '<span class="badge badge-success p-2">Cash: ' + fmtRs(data.summary.cash) + '</span>' +
+                        '<span class="badge badge-info p-2">Bank/Other: ' + fmtRs(data.summary.bank) + '</span>' +
+                        '</div>';
+                } else if (statType === 'supplier_payables' && data.summary) {
+                    summaryEl.classList.remove('d-none');
+                    summaryEl.innerHTML =
+                        '<div class="d-flex flex-wrap" style="gap:8px;">' +
+                        '<span class="badge badge-danger p-2">Total Payable: ' + fmtRs(data.summary.total) + '</span>' +
+                        '<span class="badge badge-secondary p-2">Suppliers with Due: ' + Number(data.summary.count || 0).toLocaleString() + '</span>' +
+                        '</div>';
+                } else if (statType === 'market_receivables' && data.summary) {
+                    summaryEl.classList.remove('d-none');
+                    summaryEl.innerHTML =
+                        '<div class="d-flex flex-wrap" style="gap:8px;">' +
+                        '<span class="badge badge-primary p-2">Total Receivable: ' + fmtRs(data.summary.total) + '</span>' +
+                        '<span class="badge badge-secondary p-2">Customers with Due: ' + Number(data.summary.count || 0).toLocaleString() + '</span>' +
+                        '</div>';
+                }
+
+                renderRows(searchEl.value);
+            })
+            .catch(function () {
+                tbodyEl.innerHTML = '<tr><td colspan="' + colCount + '" class="text-center py-4 text-danger">Error loading data.</td></tr>';
+            });
+    };
+
+    document.addEventListener('DOMContentLoaded', function () {
+        const searchEl = document.getElementById('quickStatSearchInput');
+        if (searchEl) {
+            searchEl.addEventListener('input', function () {
+                renderRows(this.value);
+            });
+        }
+        document.querySelectorAll('.quick-stat-item').forEach(function (el) {
+            el.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    el.click();
+                }
+            });
+        });
+    });
+})();
+</script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@3.9.1/dist/chart.min.js"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {

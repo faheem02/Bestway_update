@@ -9,54 +9,6 @@ require_once __DIR__ . '/../../config/config.php';
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/functions.php';
 requireRole(['admin']);
-
-// AJAX: search purchase bills directly by bill / invoice number (or supplier)
-if (isset($_GET['action']) && $_GET['action'] === 'search_purchase') {
-    while (ob_get_level() > 0) { ob_end_clean(); }
-    header('Content-Type: application/json');
-    $q = trim($_GET['q'] ?? '');
-    $res = [];
-    if ($db_connected && $pdo && $q !== '') {
-        try {
-            $stmt_sp = $pdo->prepare("
-                SELECT p.id, p.bill_no, p.purchase_date, p.grand_total,
-                       s.name AS supplier_name, s.company_name AS supplier_company,
-                       (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = p.id) AS item_count,
-                       COALESCE((
-                           SELECT SUM(pri.quantity)
-                           FROM purchase_return_items pri
-                           JOIN purchase_returns pr ON pr.id = pri.purchase_return_id
-                           WHERE pr.purchase_id = p.id AND pr.status <> 'Cancelled'
-                       ), 0) AS total_returned_qty
-                FROM purchases p
-                LEFT JOIN suppliers s ON s.id = p.supplier_id
-                WHERE p.bill_no LIKE :like1 OR s.name LIKE :like2 OR s.company_name LIKE :like3
-                ORDER BY
-                  CASE
-                    WHEN p.bill_no = :exact THEN 1
-                    WHEN p.bill_no LIKE :start THEN 2
-                    WHEN p.bill_no LIKE :like4 THEN 3
-                    ELSE 4
-                  END, p.id DESC
-                LIMIT 30
-            ");
-            $stmt_sp->execute([
-                ':like1' => "%$q%",
-                ':like2' => "%$q%",
-                ':like3' => "%$q%",
-                ':like4' => "%$q%",
-                ':exact' => $q,
-                ':start' => "$q%",
-            ]);
-            $res = $stmt_sp->fetchAll(PDO::FETCH_ASSOC);
-        } catch (Exception $e) {
-            $res = [];
-        }
-    }
-    echo json_encode($res);
-    exit;
-}
-
 require_once __DIR__ . '/../../includes/header.php';
 
 $message = "";
@@ -107,12 +59,12 @@ if (isset($_GET['action']) && $_GET['action'] === 'delete' && !empty($_GET['id']
                 $ritems = $stmt_ritems->fetchAll(PDO::FETCH_ASSOC);
 
                 $stmt_add_stock = $pdo->prepare("UPDATE products SET current_stock = current_stock + ? WHERE id = ?");
+                $stmt_add_batch = $pdo->prepare("UPDATE product_batches SET current_stock = current_stock + ? WHERE product_id = ? AND batch_no = ?");
 
                 foreach ($ritems as $ri) {
                     $stmt_add_stock->execute([$ri['quantity'], $ri['product_id']]);
                     if (!empty($ri['batch_no'])) {
-                        // into one row only (a batch number can exist in two rows)
-                        adjustBatchStock($pdo, $ri['product_id'], $ri['batch_no'], (int)$ri['quantity']);
+                        $stmt_add_batch->execute([$ri['quantity'], $ri['product_id'], $ri['batch_no']]);
                     }
                 }
 
@@ -185,19 +137,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_return'])) {
                     $unit_price = purchaseReturnUnitPrice($pdo, $purchase_item_id, $unit_price);
 
                     if ($ret_qty > 0) {
+                        if ($max_qty > 0 && $ret_qty > $max_qty) {
+                            throw new Exception("Error: Return quantity ({$ret_qty}) for product '{$pname}' cannot exceed purchased quantity ({$max_qty}).");
                         // Check remaining returnable quantity from database to prevent over-returns
                         $stmt_prev = $pdo->prepare("
                             SELECT COALESCE(SUM(pri.quantity), 0)
                             FROM purchase_return_items pri
                             JOIN purchase_returns prt ON prt.id = pri.purchase_return_id
-                            WHERE prt.status <> 'Cancelled'
-                              AND (
-                                    (prt.purchase_id = ? AND (pri.purchase_item_id = ? OR (pri.product_id = ? AND pri.batch_no = ?)))
-                                    -- Direct returns (no bill) that took stock from this bill line
-                                 OR ((prt.purchase_id IS NULL OR prt.purchase_id = 0) AND pri.purchase_item_id = ?)
-                              )
+                            WHERE prt.purchase_id = ? AND prt.status <> 'Cancelled'
+                              AND (pri.purchase_item_id = ? OR (pri.product_id = ? AND pri.batch_no = ?))
                         ");
-                        $stmt_prev->execute([$purchase_id, $purchase_item_id, $pid, $bno, $purchase_item_id]);
+                        $stmt_prev->execute([$purchase_id, $purchase_item_id, $pid, $bno]);
                         $already_returned = intval($stmt_prev->fetchColumn());
 
                         $stmt_orig = $pdo->prepare("SELECT quantity FROM purchase_items WHERE id = ?");
@@ -252,6 +202,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_return'])) {
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ");
                 $stmt_sub_stock = $pdo->prepare("UPDATE products SET current_stock = GREATEST(0, current_stock - ?) WHERE id = ?");
+                $stmt_sub_batch = $pdo->prepare("UPDATE product_batches SET current_stock = GREATEST(0, current_stock - ?) WHERE product_id = ? AND batch_no = ?");
 
                 foreach ($validated_return_items as $v) {
                     $stmt_pr_item->execute([
@@ -263,8 +214,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_return'])) {
                     if ($v['product_id'] > 0) {
                         $stmt_sub_stock->execute([$v['quantity'], $v['product_id']]);
                         if (!empty($v['batch_no'])) {
-                            // row by row: a batch number stored in two rows must not be reduced twice
-                            adjustBatchStock($pdo, $v['product_id'], $v['batch_no'], -(int)$v['quantity']);
+                            $stmt_sub_batch->execute([$v['quantity'], $v['product_id'], $v['batch_no']]);
                         }
                     }
                 }
@@ -303,6 +253,7 @@ $purchases_list = [];
 if ($db_connected && $pdo) {
     try {
         $stmt_purchases = $pdo->query("
+            SELECT p.id, p.bill_no, p.purchase_date, p.grand_total, p.supplier_id, s.name as supplier_name, s.company_name as supplier_company
             SELECT p.id, p.bill_no, p.purchase_date, p.grand_total, p.supplier_id, s.name as supplier_name, s.company_name as supplier_company,
                    COALESCE((
                        SELECT SUM(pri.quantity)
@@ -336,18 +287,15 @@ if ($selected_purchase_id > 0 && $db_connected && $pdo) {
 
         if ($selected_purchase) {
             $stmt_items = $pdo->prepare("
+                SELECT pi.*, pr.name as product_name, pr.product_code
                 SELECT pi.*, pr.name as product_name, pr.product_code,
                        COALESCE((
                            SELECT SUM(pri.quantity)
                            FROM purchase_return_items pri
                            JOIN purchase_returns prt ON prt.id = pri.purchase_return_id
-                           WHERE prt.status <> 'Cancelled'
-                             AND (
-                                   (prt.purchase_id = pi.purchase_id
-                                    AND (pri.purchase_item_id = pi.id OR (pri.product_id = pi.product_id AND pri.batch_no = pi.batch_no)))
-                                   -- Direct returns (no bill) that took stock from this bill line
-                                OR ((prt.purchase_id IS NULL OR prt.purchase_id = 0) AND pri.purchase_item_id = pi.id)
-                             )
+                           WHERE prt.purchase_id = pi.purchase_id
+                             AND prt.status <> 'Cancelled'
+                             AND (pri.purchase_item_id = pi.id OR (pri.product_id = pi.product_id AND pri.batch_no = pi.batch_no))
                        ), 0) AS returned_qty
                 FROM purchase_items pi
                 LEFT JOIN products pr ON pr.id = pi.product_id
@@ -432,34 +380,6 @@ if ($db_connected && $pdo) {
         border-bottom: 1px solid #f1f5f9;
         font-size: 0.9rem;
     }
-    .purchase-search-box {
-        position: relative;
-    }
-    .purchase-results-dropdown {
-        position: absolute;
-        top: 100%;
-        left: 0;
-        right: 0;
-        z-index: 1050;
-        max-height: 340px;
-        overflow-y: auto;
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 10px;
-        box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
-        margin-top: 4px;
-    }
-    .purchase-search-item {
-        padding: 10px 14px;
-        border-bottom: 1px solid #f1f5f9;
-        cursor: pointer;
-    }
-    .purchase-search-item:last-child {
-        border-bottom: none;
-    }
-    .purchase-search-item:hover {
-        background: #fff1f2;
-    }
 </style>
 
 <!-- Top Title Bar -->
@@ -474,9 +394,6 @@ if ($db_connected && $pdo) {
         </div>
     </div>
     <div class="d-flex gap-2">
-        <a href="direct_purchase_return.php" class="btn btn-danger shadow-sm px-3 rounded-3 fw-bold">
-            <i class="fa-solid fa-truck-loading me-1"></i> Direct Return (No Bill)
-        </a>
         <a href="purchase_returns.php" class="btn btn-outline-danger bg-white shadow-sm px-3 rounded-3 fw-bold">
             <i class="fas fa-history me-1"></i> Return History
         </a>
@@ -502,37 +419,14 @@ if ($db_connected && $pdo) {
         <div class="mb-4 pb-3 border-bottom">
             <div class="section-tag"><i class="fas fa-file-invoice mr-1"></i> STEP 1: SELECT PURCHASE BILL / INVOICE</div>
             
-            <!-- Quick Find: Search directly by Bill / Invoice Number -->
-            <div class="mb-3 p-3 rounded-3 border" style="background: #fff7f7; border-color: rgba(239, 68, 68, 0.25) !important;">
-                <label class="form-label small fw-bold text-danger mb-1">
-                    <i class="fa-solid fa-search me-1"></i> Quick Find by Bill / Invoice No
-                </label>
-                <div class="purchase-search-box">
-                    <div class="input-group">
-                        <span class="input-group-text bg-white text-danger"><i class="fa-solid fa-file-invoice"></i></span>
-                        <input type="text" id="purchaseInvoiceSearch" class="form-control fw-semibold font-monospace" placeholder="Type purchase bill / invoice number (e.g. PUR-2026-0135) or supplier name and press Enter..." autocomplete="off">
-                    </div>
-                    <div id="purchaseInvoiceDropdown" class="purchase-results-dropdown d-none"></div>
-                </div>
-                <div class="small text-muted mt-1">Or choose the bill from the list below.</div>
-            </div>
-
             <div class="row g-3">
                 <div class="col-md-5">
                     <label class="form-label small fw-bold text-muted mb-1">Select Purchase Bill / Invoice <span class="text-danger">*</span></label>
                     <select name="purchase_id" id="purchaseSelect" class="form-select" onchange="loadPurchaseForReturn(this.value)" required>
                         <option value="">-- Choose Purchase Invoice --</option>
-                        <?php
-                        // A bill opened via Quick Find may be older than the latest bills listed below — keep it selectable
-                        $selected_in_list = $selected_purchase_id > 0 && in_array($selected_purchase_id, array_map('intval', array_column($purchases_list, 'id')), true);
-                        if ($selected_purchase && !$selected_in_list):
-                        ?>
-                            <option value="<?= intval($selected_purchase['id']) ?>" selected>
-                                <?= htmlspecialchars($selected_purchase['bill_no']) ?> - <?= htmlspecialchars($selected_purchase['supplier_name'] ?? 'Supplier') ?> <?= !empty($selected_purchase['supplier_company']) ? '(' . htmlspecialchars($selected_purchase['supplier_company']) . ')' : '' ?> (Rs. <?= number_format($selected_purchase['grand_total'], 2) ?>)
-                            </option>
-                        <?php endif; ?>
                         <?php foreach ($purchases_list as $pur): ?>
                             <option value="<?= $pur['id'] ?>" <?= ($selected_purchase_id == $pur['id']) ? 'selected' : '' ?>>
+                                <?= htmlspecialchars($pur['bill_no']) ?> - <?= htmlspecialchars($pur['supplier_name'] ?? 'Supplier') ?> <?= !empty($pur['supplier_company']) ? '(' . htmlspecialchars($pur['supplier_company']) . ')' : '' ?> (Rs. <?= number_format($pur['grand_total'], 2) ?>)
                                 <?= htmlspecialchars($pur['bill_no']) ?> - <?= htmlspecialchars($pur['supplier_name'] ?? 'Supplier') ?> <?= !empty($pur['supplier_company']) ? '(' . htmlspecialchars($pur['supplier_company']) . ')' : '' ?> (Rs. <?= number_format($pur['grand_total'], 2) ?>) <?= (!empty($pur['total_returned_qty']) && $pur['total_returned_qty'] > 0) ? '[Ret: -' . intval($pur['total_returned_qty']) . ' Pcs]' : '' ?>
                             </option>
                         <?php endforeach; ?>
@@ -550,6 +444,8 @@ if ($db_connected && $pdo) {
                 </div>
             </div>
 
+            <?php if ($selected_purchase): ?>
+                <div class="alert alert-info border-0 rounded-3 mt-3 d-flex justify-content-between align-items-center mb-0" style="background-color: #e0f2fe; color: #0369a1;">
             <?php if ($selected_purchase): 
                 $prev_ret_units = 0;
                 foreach ($selected_items as $si) {
@@ -589,6 +485,11 @@ if ($db_connected && $pdo) {
                             <tr>
                                 <th style="width: 45px;" class="text-center">#</th>
                                 <th>MEDICINE / PRODUCT NAME</th>
+                                <th style="width: 110px;" class="text-center">PURCHASED QTY</th>
+                                <th style="width: 140px;" class="text-center">RETURN QTY <span class="text-danger">*</span></th>
+                                <th style="width: 130px;" class="text-end">PURCHASE PRICE (RS)</th>
+                                <th style="width: 180px;">CONDITION</th>
+                                <th style="width: 140px;" class="text-end">REFUND AMOUNT</th>
                                 <th style="width: 95px;" class="text-center">PURCHASED</th>
                                 <th style="width: 95px;" class="text-center">RETURNED</th>
                                 <th style="width: 105px;" class="text-center">AVAILABLE</th>
@@ -620,6 +521,7 @@ if ($db_connected && $pdo) {
                                         <input type="hidden" name="items[<?= $idx ?>][purchase_item_id]" value="<?= $it['id'] ?>">
                                         <input type="hidden" name="items[<?= $idx ?>][purchase_price]" id="price_<?= $idx ?>" value="<?= $pp ?>">
                                         <input type="hidden" name="items[<?= $idx ?>][price]" value="<?= $pp ?>">
+                                        <input type="hidden" name="items[<?= $idx ?>][max_qty]" value="<?= $purchased_q ?>">
                                         <input type="hidden" name="items[<?= $idx ?>][max_qty]" value="<?= $returnable_q ?>">
                                     </td>
                                     <td class="text-center fw-bold text-secondary"><?= $purchased_q ?></td>
@@ -634,11 +536,14 @@ if ($db_connected && $pdo) {
                                         <?= $returnable_q ?>
                                     </td>
                                     <td>
+                                        <input type="number" name="items[<?= $idx ?>][quantity]" id="qty_<?= $idx ?>" class="form-control form-control-sm text-center fw-bold text-danger ret-qty-input" min="0" max="<?= $purchased_q ?>" value="0" oninput="calculateReturnRow(<?= $idx ?>, <?= $purchased_q ?>)">
+                                        <small class="text-muted d-block text-center" style="font-size: 10px;">Max: <?= $purchased_q ?></small>
                                         <input type="number" name="items[<?= $idx ?>][quantity]" id="qty_<?= $idx ?>" class="form-control form-control-sm text-center fw-bold text-danger ret-qty-input" min="0" max="<?= $returnable_q ?>" value="0" oninput="calculateReturnRow(<?= $idx ?>, <?= $returnable_q ?>)" <?= $returnable_q <= 0 ? 'disabled' : '' ?>>
                                         <small class="text-muted d-block text-center" style="font-size: 10px;">Max: <?= $returnable_q ?></small>
                                     </td>
                                     <td class="text-end font-monospace">Rs. <?= number_format($pp, 2) ?></td>
                                     <td>
+                                        <select name="items[<?= $idx ?>][condition]" class="form-select form-select-sm">
                                         <select name="items[<?= $idx ?>][condition]" class="form-select form-select-sm" <?= $returnable_q <= 0 ? 'disabled' : '' ?>>
                                             <option value="Good (Restock in Store)">Good (Restock in Store)</option>
                                             <option value="Damaged / Expiry Claim">Damaged / Expiry Claim</option>
@@ -793,117 +698,6 @@ if ($db_connected && $pdo) {
 <?php endif; ?>
 
 <script>
-// ============================================================
-// QUICK FIND BY BILL / INVOICE NO
-// ============================================================
-function prEscapeHtml(str) {
-    return String(str == null ? '' : str)
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-let prSearchTimeout = null;
-
-function prSearchPurchases(query, autoPickExact) {
-    const dd = document.getElementById('purchaseInvoiceDropdown');
-    if (!dd) return;
-    if (query === '') {
-        dd.classList.add('d-none');
-        dd.innerHTML = '';
-        return;
-    }
-    dd.innerHTML = '<div class="p-3 text-muted small"><i class="fa-solid fa-spinner fa-spin me-1"></i> Searching purchase bills...</div>';
-    dd.classList.remove('d-none');
-
-    fetch('purchase_return.php?action=search_purchase&q=' + encodeURIComponent(query))
-        .then(res => res.json())
-        .then(list => {
-            list = list || [];
-            dd.innerHTML = '';
-            if (list.length === 0) {
-                dd.innerHTML = '<div class="p-3 text-muted text-center small"><i class="fa-solid fa-exclamation-circle me-1"></i> No purchase bill found matching "' + prEscapeHtml(query) + '".</div>';
-                return;
-            }
-
-            // Enter pressed: exact bill number (or a single result) opens straight away
-            if (autoPickExact) {
-                const exact = list.find(p => String(p.bill_no).toLowerCase() === query.toLowerCase());
-                const pick = exact || (list.length === 1 ? list[0] : null);
-                if (pick) {
-                    prPickPurchase(pick);
-                    return;
-                }
-            }
-
-            list.forEach(p => {
-                const item = document.createElement('div');
-                item.className = 'purchase-search-item';
-                const supplier = (p.supplier_name || 'Supplier') + (p.supplier_company ? ' (' + p.supplier_company + ')' : '');
-                const retQty = parseInt(p.total_returned_qty) || 0;
-                item.innerHTML = `
-                    <div class="d-flex justify-content-between align-items-center">
-                        <div>
-                            <strong class="text-danger font-monospace d-block">${prEscapeHtml(p.bill_no)}</strong>
-                            <small class="text-muted">${prEscapeHtml(supplier)} &bull; ${prEscapeHtml(p.purchase_date || '')}</small>
-                        </div>
-                        <div class="text-end small">
-                            <strong class="font-monospace text-dark d-block">Rs. ${parseFloat(p.grand_total || 0).toFixed(2)}</strong>
-                            <span class="badge bg-light text-secondary border">${parseInt(p.item_count) || 0} items</span>
-                            ${retQty > 0 ? '<span class="badge bg-warning-subtle text-warning-emphasis border ms-1">Ret: -' + retQty + ' Pcs</span>' : ''}
-                        </div>
-                    </div>`;
-                item.addEventListener('click', () => prPickPurchase(p));
-                dd.appendChild(item);
-            });
-        })
-        .catch(() => {
-            dd.innerHTML = '<div class="p-3 text-danger small">Failed to search purchase bills.</div>';
-        });
-}
-
-function prPickPurchase(p) {
-    const dd = document.getElementById('purchaseInvoiceDropdown');
-    if (dd) {
-        dd.innerHTML = '<div class="p-3 text-muted small"><i class="fa-solid fa-spinner fa-spin me-1"></i> Opening ' + prEscapeHtml(p.bill_no) + '...</div>';
-        dd.classList.remove('d-none');
-    }
-    document.getElementById('purchaseInvoiceSearch').value = p.bill_no;
-    // Same loader the bill dropdown uses
-    loadPurchaseForReturn(p.id);
-}
-
-document.addEventListener('DOMContentLoaded', function() {
-    const input = document.getElementById('purchaseInvoiceSearch');
-    const dd = document.getElementById('purchaseInvoiceDropdown');
-    if (!input) return;
-
-    input.addEventListener('input', function() {
-        clearTimeout(prSearchTimeout);
-        const q = this.value.trim();
-        prSearchTimeout = setTimeout(() => prSearchPurchases(q, false), 200);
-    });
-    input.addEventListener('keydown', function(e) {
-        if (e.key === 'Enter') {
-            // Never submit the return form from the search box
-            e.preventDefault();
-            clearTimeout(prSearchTimeout);
-            prSearchPurchases(this.value.trim(), true);
-        } else if (e.key === 'Escape' && dd) {
-            dd.classList.add('d-none');
-        }
-    });
-    input.addEventListener('focus', function() {
-        if (this.value.trim() !== '' && dd && dd.innerHTML !== '') {
-            dd.classList.remove('d-none');
-        }
-    });
-    document.addEventListener('click', function(e) {
-        if (dd && !dd.contains(e.target) && e.target !== input) {
-            dd.classList.add('d-none');
-        }
-    });
-});
-
 function loadPurchaseForReturn(purchaseId) {
     if (purchaseId) {
         window.location.href = 'purchase_return.php?purchase_id=' + encodeURIComponent(purchaseId);
@@ -921,6 +715,7 @@ function calculateReturnRow(idx, maxQty) {
         qtyInput.value = 0;
     }
     if (qty > maxQty) {
+        alert('Error: Return quantity cannot exceed purchased quantity (' + maxQty + ').');
         alert('Error: Return quantity cannot exceed available returnable quantity (' + maxQty + ').');
         qty = maxQty;
         qtyInput.value = maxQty;
