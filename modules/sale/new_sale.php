@@ -2227,7 +2227,8 @@ $show_sale_form = (!empty($preselected_customer) || isset($_GET['direct']) || $_
 
                     let expShort = '';
                     if (b.expiry_date && b.expiry_date !== '0000-00-00') {
-                        expShort = ' | Exp: ' + b.expiry_date;
+                        const em = String(b.expiry_date).match(/^(\d{4})-(\d{2})/);
+                        expShort = ' | Exp: ' + (em ? (em[2] + '/' + em[1]) : b.expiry_date);
                     }
                     opt.textContent = `${b.batch_no} — Rs. ${bRate.toFixed(2)} (Stock: ${bStock} Pcs${expShort})`;
                     batchSelect.appendChild(opt);
@@ -2323,7 +2324,9 @@ $show_sale_form = (!empty($preselected_customer) || isset($_GET['direct']) || $_
         if (batchSub) {
             batchSub.classList.remove('d-none');
             let badgeClass = batchStock > 0 ? 'badge-success' : 'badge-danger';
-            let expHtml = (expiry && expiry !== '0000-00-00') ? ` <span class="badge badge-light border text-muted">Exp: ${expiry}</span>` : '';
+            const emSub = (expiry && expiry !== '0000-00-00') ? String(expiry).match(/^(\d{4})-(\d{2})/) : null;
+            const expDisp = emSub ? (emSub[2] + '/' + emSub[1]) : expiry;
+            let expHtml = (expiry && expiry !== '0000-00-00') ? ` <span class="badge badge-light border text-muted">Exp: ${expDisp}</span>` : '';
             batchSub.innerHTML = `<span class="badge ${badgeClass}">Batch Stock: ${batchStock} Pcs</span>${expHtml}`;
         }
 

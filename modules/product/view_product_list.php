@@ -959,7 +959,9 @@ function showProductModal(input) {
         if (batchEl) batchEl.textContent = p.batch || '—';
 
         const expEl = document.getElementById('vProdExpiry');
-        if (expEl) expEl.textContent = p.expiry || '—';
+        const pExpMatch = (p.raw_expiry && p.raw_expiry !== '0000-00-00') ? String(p.raw_expiry).match(/^(\d{4})-(\d{2})/) : null;
+        const pExpFormatted = pExpMatch ? (pExpMatch[2] + '/' + pExpMatch[1]) : (p.expiry || '—');
+        if (expEl) expEl.textContent = pExpFormatted;
 
         // Expiry calculation
         const expBadge = document.getElementById('vProdExpiryStatus');
@@ -1120,7 +1122,8 @@ function showProductModal(input) {
                         data.batches.forEach(b => {
                             const bStock = parseFloat(b.current_stock) || 0;
                             const bCost = parseFloat(b.purchase_price) || 0;
-                            const bExp = b.expiry_date && b.expiry_date !== '0000-00-00' ? b.expiry_date : '—';
+                            const bExpMatch = (b.expiry_date && b.expiry_date !== '0000-00-00') ? String(b.expiry_date).match(/^(\d{4})-(\d{2})/) : null;
+                            const bExp = bExpMatch ? (bExpMatch[2] + '/' + bExpMatch[1]) : '—';
                             
                             let bStatus = b.status || 'Active';
                             let bBadgeClass = 'badge bg-secondary-subtle text-secondary';
@@ -1155,7 +1158,7 @@ function showProductModal(input) {
                             batchTbody.innerHTML = `
                                 <tr>
                                     <td class="ps-3 py-2 fw-semibold font-monospace text-primary">${escapeHtml(p.batch || '—')}</td>
-                                    <td class="py-2 text-center font-monospace">${escapeHtml(p.expiry || '—')}</td>
+                                    <td class="py-2 text-center font-monospace">${escapeHtml(pExpFormatted || '—')}</td>
                                     <td class="py-2 text-end font-monospace text-muted">Rs. ${cost.toFixed(2)}</td>
                                     <td class="py-2 text-center font-monospace fw-bold">${stock} ${escapeHtml(unitLabel)}</td>
                                     <td class="pe-3 py-2 text-center"><span class="badge bg-primary-subtle text-primary" style="font-size: 0.72rem;">Current</span></td>

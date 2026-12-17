@@ -647,7 +647,8 @@ require_once __DIR__ . '/../../includes/header.php';
                 const counts = {};
                 list.forEach(b => { counts[b.batch_no] = (counts[b.batch_no] || 0) + 1; });
                 batchSel.innerHTML = '<option value="">-- Select batch --</option>' + list.map(b => {
-                    const exp = b.expiry_date ? ' • Exp ' + b.expiry_date : '';
+                    const expYm = (b.expiry_date && b.expiry_date !== '0000-00-00') ? String(b.expiry_date).match(/^(\d{4})-(\d{2})/) : null;
+                    const exp = expYm ? (' • Exp ' + expYm[2] + '/' + expYm[1]) : '';
                     const lot = counts[b.batch_no] > 1 ? ' • Rate ' + parseFloat(b.purchase_price || 0).toFixed(2) : '';
                     return `<option value="${b.id}" data-stock="${parseInt(b.current_stock) || 0}" data-rate="${parseFloat(b.purchase_price) || 0}">${esc(b.batch_no)} — Stock ${parseInt(b.current_stock) || 0}${esc(exp)}${esc(lot)}</option>`;
                 }).join('');

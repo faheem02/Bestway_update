@@ -333,7 +333,7 @@ if ($inv_balance <= 0.01) {
                                         <span class="badge bg-light text-dark border font-monospace" style="font-size: 11px;">
                                             <i class="fa-solid fa-barcode text-primary me-1"></i>Batch: <?= htmlspecialchars($it['batch_no']) ?>
                                             <?php if (!empty($it['expiry_date']) && $it['expiry_date'] !== '0000-00-00'): ?>
-                                                <span class="text-muted ms-1">| Exp: <?= htmlspecialchars($it['expiry_date']) ?></span>
+                                                <span class="text-muted ms-1">| Exp: <?= htmlspecialchars(formatExpiryMonth($it['expiry_date'])) ?></span>
                                             <?php endif; ?>
                                         </span>
                                     <?php endif; ?>

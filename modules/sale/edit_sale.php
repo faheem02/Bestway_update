@@ -1128,7 +1128,8 @@ $item_stmt->close();
                         opt.dataset.expiry = b.expiry_date || '';
                         let expShort = '';
                         if (b.expiry_date && b.expiry_date !== '0000-00-00') {
-                            expShort = ' | Exp: ' + b.expiry_date;
+                            const em = String(b.expiry_date).match(/^(\d{4})-(\d{2})/);
+                            expShort = ' | Exp: ' + (em ? (em[2] + '/' + em[1]) : b.expiry_date);
                         }
                         opt.textContent = `${b.batch_no} — Rs. ${bRate.toFixed(2)} (Stock: ${bStock} Pcs${expShort})`;
                         if (String(b.batch_no) === String(savedBatchNo) || String(b.id) === String(savedBatchId)) {
@@ -1147,14 +1148,16 @@ $item_stmt->close();
                     opt.dataset.stock = stock;
                     opt.dataset.expiry = savedExpiry;
                     opt.selected = true;
-                    let expShort = (savedExpiry && savedExpiry !== '0000-00-00') ? ` | Exp: ${savedExpiry}` : '';
+                    const emSaved = (savedExpiry && savedExpiry !== '0000-00-00') ? String(savedExpiry).match(/^(\d{4})-(\d{2})/) : null;
+                    const savedExpDisp = emSaved ? (emSaved[2] + '/' + emSaved[1]) : savedExpiry;
+                    let expShort = (savedExpiry && savedExpiry !== '0000-00-00') ? ` | Exp: ${savedExpDisp}` : '';
                     opt.textContent = `${savedBatchNo} — Rs. ${parseFloat(defaultData.unit_price || 0).toFixed(2)}${expShort}`;
                     batchSelect.appendChild(opt);
                 }
 
                 if (batchSub) {
                     batchSub.classList.remove('d-none');
-                    let expHtml = (savedExpiry && savedExpiry !== '0000-00-00') ? ` <span class="badge badge-light border text-muted">Exp: ${savedExpiry}</span>` : '';
+                    let expHtml = (savedExpiry && savedExpiry !== '0000-00-00') ? ` <span class="badge badge-light border text-muted">Exp: ${savedExpDisp}</span>` : '';
                     batchSub.innerHTML = `<span class="badge badge-info">Batch: ${savedBatchNo}</span>${expHtml}`;
                 }
             }
@@ -1292,7 +1295,8 @@ $item_stmt->close();
 
                     let expShort = '';
                     if (b.expiry_date && b.expiry_date !== '0000-00-00') {
-                        expShort = ' | Exp: ' + b.expiry_date;
+                        const em2 = String(b.expiry_date).match(/^(\d{4})-(\d{2})/);
+                        expShort = ' | Exp: ' + (em2 ? (em2[2] + '/' + em2[1]) : b.expiry_date);
                     }
                     opt.textContent = `${b.batch_no} — Rs. ${bRate.toFixed(2)} (Stock: ${bStock} Pcs${expShort})`;
                     batchSelect.appendChild(opt);
@@ -1360,7 +1364,9 @@ $item_stmt->close();
         if (batchSub) {
             batchSub.classList.remove('d-none');
             let badgeClass = batchStock > 0 ? 'badge-success' : 'badge-danger';
-            let expHtml = (expiry && expiry !== '0000-00-00') ? ` <span class="badge badge-light border text-muted">Exp: ${expiry}</span>` : '';
+            const emSub = (expiry && expiry !== '0000-00-00') ? String(expiry).match(/^(\d{4})-(\d{2})/) : null;
+            const expDisp = emSub ? (emSub[2] + '/' + emSub[1]) : expiry;
+            let expHtml = (expiry && expiry !== '0000-00-00') ? ` <span class="badge badge-light border text-muted">Exp: ${expDisp}</span>` : '';
             batchSub.innerHTML = `<span class="badge ${badgeClass}">Batch Stock: ${batchStock} Pcs</span>${expHtml}`;
         }
 

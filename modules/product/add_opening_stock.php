@@ -47,9 +47,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_stock'])) {
                 if (empty($batch_no)) {
                     $batch_no = "BAT-" . date('ymd-Hi');
                 }
-                if (empty($expiry_date)) {
-                    $expiry_date = date('Y-m-d', strtotime('+2 years'));
-                }
+                $expiry_date = normalizeExpiryDate($expiry_date, 2);
                 if ($trade_rate <= 0) {
                     $trade_rate = floatval($prod['trade_price'] > 0 ? $prod['trade_price'] : ($prod['purchase_price'] ?? 0));
                 }
@@ -253,8 +251,8 @@ if ($db_connected && $pdo) {
                             <input type="text" name="batch_no" class="form-control font-monospace" placeholder="e.g. B-1024" value="BT-<?= date('md') ?>">
                         </div>
                         <div class="col-6">
-                            <label class="form-label small fw-bold text-dark">Expiry Date</label>
-                            <input type="date" name="expiry_date" class="form-control" value="<?= date('Y-m-d', strtotime('+2 years')) ?>">
+                            <label class="form-label small fw-bold text-dark">Expiry (MM/YYYY)</label>
+                            <input type="month" name="expiry_date" class="form-control" value="<?= date('Y-m', strtotime('+2 years')) ?>">
                         </div>
                     </div>
 
@@ -318,7 +316,7 @@ if ($db_connected && $pdo) {
                                     </td>
                                     <td>
                                         <div class="font-monospace fw-semibold small text-primary"><?= htmlspecialchars($log['batch_no']) ?></div>
-                                        <div class="text-muted" style="font-size: 0.72rem;">Exp: <?= date('M Y', strtotime($log['expiry_date'])) ?></div>
+                                        <div class="text-muted" style="font-size: 0.72rem;">Exp: <?= formatExpiryMonth($log['expiry_date'] ?? '', '—') ?></div>
                                     </td>
                                     <td class="text-center">
                                         <span class="badge bg-success-subtle text-success border border-success px-2 py-1 fw-bold">

@@ -4,6 +4,7 @@
  */
 require_once __DIR__ . '/../../config/config.php';
 require_once __DIR__ . '/../../config/database.php';
+require_once __DIR__ . '/../../includes/functions.php';
 
 $purchase_id = intval($_GET['id'] ?? 0);
 $purchase = null;
@@ -512,7 +513,7 @@ $total_disc_pct = ($gross_sum > 0) ? (($total_disc_all / $gross_sum) * 100) : 0;
                         <?php endif; ?>
                     </td>
                     <td class="text-center font-monospace fw-bold" style="font-size:0.80rem;"><?= htmlspecialchars(!empty($item['batch_no']) ? $item['batch_no'] : 'DEFAULT') ?></td>
-                    <td class="text-center font-monospace" style="font-size:0.78rem;"><?= (!empty($item['expiry_date']) && $item['expiry_date'] !== '0000-00-00') ? date('d-m-Y', strtotime($item['expiry_date'])) : '—' ?></td>
+                    <td class="text-center font-monospace" style="font-size:0.78rem;"><?= formatExpiryMonth($item['expiry_date'] ?? '', '—') ?></td>
                     <td class="text-center fw-bold"><?= $item['quantity'] ?></td>
                     <td class="text-center">
                         <?php if ($bonus_qty > 0): ?>

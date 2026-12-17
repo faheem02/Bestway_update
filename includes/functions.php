@@ -1063,3 +1063,55 @@ if (!function_exists('batchUnitCost')) {
     }
 }
 
+if (!function_exists('normalizeExpiryDate')) {
+    /**
+     * Converts a Month/Year input (YYYY-MM) into a valid MySQL DATE (last day of that month, YYYY-MM-t).
+     * Also accepts full YYYY-MM-DD dates. Falls back to +$fallback_years (or null if null).
+     */
+    function normalizeExpiryDate($raw_expiry, $fallback_years = 2) {
+        $raw = trim((string)($raw_expiry ?? ''));
+        if (preg_match('/^\d{4}-\d{2}$/', $raw)) {
+            return date('Y-m-t', strtotime($raw . '-01'));
+        }
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $raw) && $raw !== '0000-00-00') {
+            return $raw;
+        }
+        if ($fallback_years === null) {
+            return null;
+        }
+        return date('Y-m-t', strtotime('+' . intval($fallback_years) . ' years'));
+    }
+}
+
+if (!function_exists('formatExpiryMonth')) {
+    /**
+     * Formats a stored expiry date as Month/Year (MM/YYYY), e.g. 12/2028.
+     */
+    function formatExpiryMonth($date_str, $empty_label = '—') {
+        $raw = trim((string)($date_str ?? ''));
+        if ($raw === '' || $raw === '0000-00-00') return $empty_label;
+        if (preg_match('/^(\d{4})-(\d{2})/', $raw, $m)) {
+            return $m[2] . '/' . $m[1];
+        }
+        $ts = strtotime($raw);
+        return $ts ? date('m/Y', $ts) : $empty_label;
+    }
+}
+
+if (!function_exists('toExpiryMonthInput')) {
+    /**
+     * Formats a stored expiry date as YYYY-MM for HTML <input type="month">.
+     */
+    function toExpiryMonthInput($date_str, $fallback_years = null) {
+        $raw = trim((string)($date_str ?? ''));
+        if (preg_match('/^(\d{4}-\d{2})/', $raw, $m) && $raw !== '0000-00-00') {
+            return $m[1];
+        }
+        if ($fallback_years !== null) {
+            return date('Y-m', strtotime('+' . intval($fallback_years) . ' years'));
+        }
+        return '';
+    }
+}
+
+

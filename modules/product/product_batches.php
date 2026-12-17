@@ -80,7 +80,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isAdmin()) {
 
     if ($action === 'add_batch') {
         $batch_no = trim($_POST['batch_no'] ?? '');
-        $expiry_date = trim($_POST['expiry_date'] ?? '');
+        $expiry_date = normalizeExpiryDate($_POST['expiry_date'] ?? '', 2);
         $sale_price = floatval($_POST['sale_price'] ?? 0);
         $purchase_price = floatval($_POST['purchase_price'] ?? 0);
         $stock = intval($_POST['quantity'] ?? 0);
@@ -111,7 +111,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isAdmin()) {
     } elseif ($action === 'edit_batch') {
         $batch_id = intval($_POST['batch_id'] ?? 0);
         $batch_no = trim($_POST['batch_no'] ?? '');
-        $expiry_date = trim($_POST['expiry_date'] ?? '');
+        $expiry_date = normalizeExpiryDate($_POST['expiry_date'] ?? '', 2);
         $sale_price = floatval($_POST['sale_price'] ?? 0);
         $purchase_price = floatval($_POST['purchase_price'] ?? 0);
         $stock = intval($_POST['quantity'] ?? 0);
@@ -504,7 +504,7 @@ require_once __DIR__ . '/../../includes/header.php';
                             $sale_p = floatval($b['trade_price'] > 0 ? $b['trade_price'] : ($b['retail_price'] > 0 ? $b['retail_price'] : $product['trade_price']));
                             $pur_p = floatval($b['purchase_price'] > 0 ? $b['purchase_price'] : $product['purchase_price']);
                             $tot_amt = $qty * ($sale_p > 0 ? $sale_p : $pur_p);
-                            $exp_display = (!empty($b['expiry_date']) && $b['expiry_date'] !== '0000-00-00') ? date('d-m-Y', strtotime($b['expiry_date'])) : '—';
+                            $exp_display = formatExpiryMonth($b['expiry_date'] ?? '', '—');
                         ?>
                             <tr>
                                 <td class="text-center text-muted small"><?= $sr ?></td>
@@ -604,8 +604,8 @@ require_once __DIR__ . '/../../includes/header.php';
                     </div>
                     <div class="row g-2">
                         <div class="col-6 mb-3">
-                            <label class="form-label fw-bold text-dark">Expiry Date <span class="text-danger">*</span></label>
-                            <input type="date" name="expiry_date" class="form-control" value="<?= date('Y-m-d', strtotime('+2 years')) ?>" required>
+                            <label class="form-label fw-bold text-dark">Expiry (MM/YYYY) <span class="text-danger">*</span></label>
+                            <input type="month" name="expiry_date" class="form-control" value="<?= date('Y-m', strtotime('+2 years')) ?>" required>
                         </div>
                         <div class="col-6 mb-3">
                             <label class="form-label fw-bold text-dark">Quantity (Stock)</label>
@@ -652,8 +652,8 @@ require_once __DIR__ . '/../../includes/header.php';
                     </div>
                     <div class="row g-2">
                         <div class="col-6 mb-3">
-                            <label class="form-label fw-bold text-dark">Expiry Date <span class="text-danger">*</span></label>
-                            <input type="date" name="expiry_date" id="edit_expiry_date" class="form-control" required>
+                            <label class="form-label fw-bold text-dark">Expiry (MM/YYYY) <span class="text-danger">*</span></label>
+                            <input type="month" name="expiry_date" id="edit_expiry_date" class="form-control" required>
                         </div>
                         <div class="col-6 mb-3">
                             <label class="form-label fw-bold text-dark">Quantity (Stock)</label>
@@ -685,7 +685,8 @@ function openEditBatchModal(data) {
     if (!data) return;
     document.getElementById('edit_batch_id').value = data.id || '';
     document.getElementById('edit_batch_no').value = data.batch_no || '';
-    document.getElementById('edit_expiry_date').value = data.expiry_date || '';
+    const expRaw = (data.expiry_date && data.expiry_date !== '0000-00-00') ? String(data.expiry_date).slice(0, 7) : '';
+    document.getElementById('edit_expiry_date').value = /^\d{4}-\d{2}$/.test(expRaw) ? expRaw : '';
     document.getElementById('edit_sale_price').value = parseFloat(data.sale_price || 0).toFixed(2);
     document.getElementById('edit_purchase_price').value = parseFloat(data.purchase_price || 0).toFixed(2);
     document.getElementById('edit_quantity').value = data.quantity || 0;

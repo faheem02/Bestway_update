@@ -127,9 +127,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_product'])) {
                 if (empty($b_num)) {
                     $b_num = "BAT-" . date('ymd') . "-" . ($i + 1);
                 }
-                if (empty($b_exp)) {
-                    $b_exp = date('Y-m-d', strtotime('+2 years'));
-                }
+                $b_exp = normalizeExpiryDate($b_exp, 2);
                 if ($b_rate <= 0) {
                     $b_rate = $trade_price;
                 }
@@ -153,7 +151,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_product'])) {
     if (empty($batches_to_insert)) {
         $single_stock = intval($_POST['opening_stock'] ?? 0);
         $single_batch = trim($_POST['single_batch_no'] ?? ("BAT-" . date('ymd')));
-        $single_exp   = !empty($_POST['single_expiry_date']) ? $_POST['single_expiry_date'] : date('Y-m-d', strtotime('+2 years'));
+        $single_exp   = normalizeExpiryDate($_POST['single_expiry_date'] ?? '', 2);
         $batches_to_insert[] = [
             'batch_no'       => $single_batch,
             'expiry_date'    => $single_exp,
@@ -447,7 +445,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
                 <tr>
                   <th style="width: 45px;" class="text-center">#</th>
                   <th style="min-width: 170px;">Batch Number <span class="text-danger">*</span></th>
-                  <th style="min-width: 140px;">Expiry Date <span class="text-danger">*</span></th>
+                  <th style="min-width: 155px;">Expiry (MM/YYYY) <span class="text-danger">*</span></th>
                   <th style="min-width: 150px;" class="text-right">Batch Rate / TP (Rs.) <span class="text-danger">*</span></th>
                   <th style="min-width: 140px;" class="text-right">Purchase Rate (Rs.)</th>
                   <th style="min-width: 130px;" class="text-center">Opening Stock (Pcs)</th>
@@ -661,7 +659,8 @@ function addBatchRow(batchNo = '', expiry = '', rate = '', purRate = '', stock =
     const tbody = document.getElementById('batchesTbody');
     if (!tbody) return;
 
-    const defaultExp = expiry || '<?= date('Y-m-d', strtotime('+2 years')) ?>';
+    const rawExp = (expiry && expiry !== '0000-00-00') ? String(expiry).slice(0, 7) : '';
+    const defaultExp = /^\d{4}-\d{2}$/.test(rawExp) ? rawExp : '<?= date('Y-m', strtotime('+2 years')) ?>';
     const initialRate = (rate !== '' && rate !== null) ? rate : '';
     const initialPurRate = (purRate !== '' && purRate !== null) ? purRate : initialRate;
 
@@ -675,7 +674,7 @@ function addBatchRow(batchNo = '', expiry = '', rate = '', purRate = '', stock =
             <input type="text" name="batch_no[]" class="form-control form-control-sm font-monospace font-weight-bold" placeholder="e.g. BT-${String(batchRowCounter).padStart(2, '0')}" value="${escapeHtml(batchNo)}" required>
         </td>
         <td>
-            <input type="date" name="batch_expiry[]" class="form-control form-control-sm" value="${defaultExp}" required>
+            <input type="month" name="batch_expiry[]" class="form-control form-control-sm" value="${defaultExp}" required>
         </td>
         <td>
             <input type="number" step="0.01" min="0" name="batch_rate[]" class="form-control form-control-sm text-right font-weight-bold batch-rate-input text-primary" placeholder="0.00" value="${initialRate}" onfocus="this.select()" oninput="updateBatchTotals()" required>

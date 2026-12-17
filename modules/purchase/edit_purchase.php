@@ -184,7 +184,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['update_purcha
                     if ($batch_no === '') {
                         $batch_no = 'DEFAULT';
                     }
-                    $expiry_date = !empty($itm['expiry_date']) ? $itm['expiry_date'] : date('Y-m-d', strtotime('+2 years'));
+                    $expiry_date = normalizeExpiryDate($itm['expiry_date'] ?? '', 2);
                     $raw_qty     = max(0, intval($itm['quantity'] ?? 0));
                     $bonus_qty   = max(0, intval($itm['bonus_quantity'] ?? 0));
                     $final_qty   = $raw_qty;
@@ -380,7 +380,7 @@ $products  = $pdo->query("
                         <tr>
                             <th style="min-width: 220px;">Medicine</th>
                             <th style="width: 110px;" class="text-center">Batch #</th>
-                            <th style="width: 125px;" class="text-center">Expiry</th>
+                            <th style="min-width: 150px; width: 155px;" class="text-center">Expiry (MM/YYYY)</th>
                             <th style="width: 80px;" class="text-center">Qty (Pcs)</th>
                             <th style="width: 110px;" class="text-right">Cost / Rate</th>
                             <th style="width: 100px;" class="text-right">TP Ref</th>
@@ -509,7 +509,8 @@ function addEditRow(itemData = null) {
 
     const selectedPid = itemData ? itemData.product_id : '';
     const batchNo     = itemData ? itemData.batch_no : ('B-' + Math.floor(1000 + Math.random() * 9000));
-    const expiry      = itemData ? itemData.expiry_date : '<?= date("Y-m-d", strtotime("+2 years")) ?>';
+    const rawExpiry   = itemData && itemData.expiry_date && itemData.expiry_date !== '0000-00-00' ? String(itemData.expiry_date).slice(0, 7) : '';
+    const expiry      = /^\d{4}-\d{2}$/.test(rawExpiry) ? rawExpiry : '<?= date("Y-m", strtotime("+2 years")) ?>';
     const qty         = itemData ? itemData.quantity : '';
     const bonus       = (itemData && itemData.bonus_quantity > 0) ? itemData.bonus_quantity : '';
     const cost        = (itemData && parseFloat(itemData.purchase_price) > 0) ? parseFloat(itemData.purchase_price).toFixed(2) : '';
@@ -544,7 +545,7 @@ function addEditRow(itemData = null) {
             <input type="text" name="items[${editCounter}][batch_no]" class="form-control form-control-sm text-center font-monospace font-weight-bold text-uppercase" value="${batchNo}" placeholder="BATCH #" required onfocus="this.select()">
         </td>
         <td>
-            <input type="date" name="items[${editCounter}][expiry_date]" class="form-control form-control-sm text-center font-weight-bold px-1" value="${expiry}" required>
+            <input type="month" name="items[${editCounter}][expiry_date]" class="form-control form-control-sm text-center font-weight-bold px-1" value="${expiry}" required>
         </td>
         <td>
             <input type="number" min="1" name="items[${editCounter}][quantity]" id="eqty_${editCounter}" class="form-control form-control-sm text-center fw-bold" value="${qty}" placeholder="1" onfocus="this.select()" required oninput="calcEditRow(${editCounter})">

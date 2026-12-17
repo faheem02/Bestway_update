@@ -135,9 +135,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_product'])) {
                         if (empty($bno)) {
                             $bno = "BAT-" . date('ymd') . "-" . ($i + 1);
                         }
-                        if (empty($bexp)) {
-                            $bexp = date('Y-m-d', strtotime('+2 years'));
-                        }
+                        $bexp = normalizeExpiryDate($bexp, 2);
                         if ($brate <= 0) $brate = $trade_price;
                         if ($bpur <= 0)  $bpur = $brate;
                         $bstatus = ($bqty > 0) ? 'Active' : 'Exhausted';
@@ -328,7 +326,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
                 <tr>
                   <th style="width: 45px;" class="text-center">#</th>
                   <th style="min-width: 170px;">Batch Number <span class="text-danger">*</span></th>
-                  <th style="min-width: 140px;">Expiry Date <span class="text-danger">*</span></th>
+                  <th style="min-width: 155px;">Expiry (MM/YYYY) <span class="text-danger">*</span></th>
                   <th style="min-width: 150px;" class="text-right">Batch Rate / TP (Rs.) <span class="text-danger">*</span></th>
                   <th style="min-width: 140px;" class="text-right">Purchase Rate (Rs.)</th>
                   <th style="min-width: 130px;" class="text-center">Current Stock (Pcs)</th>
@@ -384,7 +382,8 @@ function addEditBatchRow(b = null) {
     const mainTp = parseFloat(document.getElementById('trade_price')?.value) || 0;
     const batchId = b ? (b.id || 0) : 0;
     const batchNo = b ? (b.batch_no || '') : ('BT-' + String(editBatchCounter).padStart(2, '0'));
-    const expiry = (b && b.expiry_date && b.expiry_date !== '0000-00-00') ? b.expiry_date : '<?= date('Y-m-d', strtotime('+2 years')) ?>';
+    const rawExp = (b && b.expiry_date && b.expiry_date !== '0000-00-00') ? String(b.expiry_date).slice(0, 7) : '';
+    const expiry = /^\d{4}-\d{2}$/.test(rawExp) ? rawExp : '<?= date('Y-m', strtotime('+2 years')) ?>';
     const rate = b ? (parseFloat(b.trade_price) > 0 ? parseFloat(b.trade_price).toFixed(2) : (mainTp > 0 ? mainTp.toFixed(2) : '0.00')) : (mainTp > 0 ? mainTp.toFixed(2) : '0.00');
     const purRate = b ? (parseFloat(b.purchase_price) > 0 ? parseFloat(b.purchase_price).toFixed(2) : rate) : rate;
     const stock = b ? parseInt(b.current_stock || 0) : 0;
@@ -400,7 +399,7 @@ function addEditBatchRow(b = null) {
             <input type="text" name="batch_no[]" class="form-control form-control-sm font-monospace font-weight-bold" placeholder="e.g. BT-01" value="${escapeHtml(batchNo)}" required>
         </td>
         <td>
-            <input type="date" name="batch_expiry[]" class="form-control form-control-sm" value="${expiry}" required>
+            <input type="month" name="batch_expiry[]" class="form-control form-control-sm" value="${expiry}" required>
         </td>
         <td>
             <input type="number" step="0.01" min="0" name="batch_rate[]" class="form-control form-control-sm text-right font-weight-bold batch-rate-input text-primary" placeholder="0.00" value="${rate}" onfocus="this.select()" oninput="updateEditBatchTotals()" required>

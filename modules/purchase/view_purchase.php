@@ -331,7 +331,7 @@ if (!$purchase) {
                         }
                         $net_cost = max(0, $tp_val * (1 - ($tp_disc / 100)));
                         $exp_str = $item['expiry_date'] ?? '';
-                        $exp_display = (!empty($exp_str) && $exp_str !== '0000-00-00') ? date('d-m-Y', strtotime($exp_str)) : '—';
+                        $exp_display = formatExpiryMonth($exp_str, '—');
                         $is_exp = (!empty($exp_str) && $exp_str !== '0000-00-00' && strtotime($exp_str) < time());
                     ?>
                         <tr>

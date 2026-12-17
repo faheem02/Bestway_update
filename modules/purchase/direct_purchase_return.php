@@ -701,7 +701,8 @@ require_once __DIR__ . '/../../includes/header.php';
                     return;
                 }
                 sel.innerHTML = '<option value="">-- Select batch --</option>' + batches.map(b => {
-                    const exp = b.expiry_date ? ' • Exp ' + b.expiry_date : '';
+                    const expYm = (b.expiry_date && b.expiry_date !== '0000-00-00') ? String(b.expiry_date).match(/^(\d{4})-(\d{2})/) : null;
+                    const exp = expYm ? (' • Exp ' + expYm[2] + '/' + expYm[1]) : '';
                     return `<option value="${esc(b.batch_no)}" data-available="${b.available}" data-rate="${b.rate}"
                                 data-rate-source="${esc(b.rate_source)}" data-source-supplier-id="${b.source_supplier_id}"
                                 data-source-supplier="${esc(b.source_supplier)}">${esc(b.batch_no)} — Stock ${b.available}${esc(exp)}</option>`;

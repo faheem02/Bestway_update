@@ -369,7 +369,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && (isset($_POST['save_purchas
                         // adding the stock into an old (possibly sold-out) shared 'DEFAULT' batch.
                         $batch_no = 'AUTO-' . $purchase_id;
                     }
-                    $expiry_date = !empty($itm['expiry_date']) ? $itm['expiry_date'] : date('Y-m-d', strtotime('+2 years'));
+                    $raw_expiry = trim($itm['expiry_date'] ?? '');
+                    if (preg_match('/^\d{4}-\d{2}$/', $raw_expiry)) {
+                        // Month & Year selected (YYYY-MM) -> store as last day of that month for accurate expiry checks
+                        $expiry_date = date('Y-m-t', strtotime($raw_expiry . '-01'));
+                    } elseif (preg_match('/^\d{4}-\d{2}-\d{2}$/', $raw_expiry)) {
+                        $expiry_date = $raw_expiry;
+                    } else {
+                        $expiry_date = date('Y-m-t', strtotime('+2 years'));
+                    }
                     
                     // Quantity and Bonus in Pieces (Pcs) directly
                     $raw_qty         = max(0, intval($itm['quantity'] ?? 0));
@@ -890,7 +898,7 @@ if ($db_connected && $pdo) {
                         <tr>
                             <th style="min-width: 220px;">Medicine / Product Name</th>
                             <th style="min-width: 175px; width: 185px;" class="text-center">Batch #</th>
-                            <th style="width: 130px;" class="text-center">Expiry Date</th>
+                            <th style="min-width: 150px; width: 155px;" class="text-center">Expiry (MM/YYYY)</th>
                             <th class="text-center qty-col">Qty</th>
                             <th class="text-center bonus-col">Bonus</th>
                             <th class="text-center tqty-col">Total Qty</th>
@@ -1537,6 +1545,29 @@ function selectProductItem(rowId, p) {
 }
 
 // ----------------------------------------------------
+// EXPIRY MONTH/YEAR HELPERS (YYYY-MM)
+// ----------------------------------------------------
+function getDefaultExpiryMonth() {
+    const d = new Date();
+    const yr = d.getFullYear() + 2;
+    const mo = String(d.getMonth() + 1).padStart(2, '0');
+    return `${yr}-${mo}`;
+}
+
+function toExpiryMonth(dateStr) {
+    if (!dateStr || dateStr === '0000-00-00') return '';
+    const m = String(dateStr).trim().match(/^(\d{4}-\d{2})/);
+    return m ? m[1] : '';
+}
+
+function formatExpiryMonthDisplay(dateStr) {
+    const ym = toExpiryMonth(dateStr);
+    if (!ym) return '';
+    const parts = ym.split('-');
+    return `${parts[1]}/${parts[0]}`;
+}
+
+// ----------------------------------------------------
 // BATCH MANAGEMENT & SELECTION FUNCTIONS
 // ----------------------------------------------------
 const rowBatchesMap = {};
@@ -1578,7 +1609,7 @@ function populateProductBatchOptions(rowId, batches) {
 
     batches.forEach(b => {
         const bNo = b.batch_no || 'DEFAULT';
-        const exp = b.expiry_date ? b.expiry_date : 'No Expiry';
+        const exp = formatExpiryMonthDisplay(b.expiry_date) || 'No Expiry';
         const stk = parseInt(b.current_stock || 0);
         itemsHtml += `
             <a class="dropdown-item py-2 border-bottom" href="javascript:void(0)" onclick="applyBatchSelectionById(${rowId}, ${b.id})">
@@ -1643,7 +1674,8 @@ function applyBatchSelection(rowId, batch) {
         batchInput.value = (batch.batch_no || '').toUpperCase();
     }
     if (expInput && batch && batch.expiry_date && batch.expiry_date !== '0000-00-00') {
-        expInput.value = batch.expiry_date;
+        const expMonth = toExpiryMonth(batch.expiry_date);
+        if (expMonth) expInput.value = expMonth;
     }
     if (batch) {
         const bCost = parseFloat(batch.purchase_price || 0);
@@ -1672,9 +1704,7 @@ function createNewBatchPrompt(rowId) {
         batchInput.focus();
     }
     if (expInput) {
-        const d = new Date();
-        d.setFullYear(d.getFullYear() + 2);
-        expInput.value = d.toISOString().split('T')[0];
+        expInput.value = getDefaultExpiryMonth();
     }
     if (metaDisp) {
         metaDisp.innerHTML = '<span class="badge badge-success text-white">+ New Batch (Type Above)</span>';
@@ -1693,7 +1723,8 @@ function onBatchManualInput(rowId) {
     if (matched) {
         const expInput = document.getElementById('expiry_' + rowId);
         if (expInput && matched.expiry_date && matched.expiry_date !== '0000-00-00') {
-            expInput.value = matched.expiry_date;
+            const expMonth = toExpiryMonth(matched.expiry_date);
+            if (expMonth) expInput.value = expMonth;
         }
         if (metaDisp) {
             metaDisp.innerHTML = `<span class="badge badge-light border text-primary">Existing (Stock: ${parseInt(matched.current_stock || 0)})</span>`;
@@ -1886,9 +1917,7 @@ function addNewItemRow(prefilledData = null) {
     tr.setAttribute('onclick', `setActiveRow(${rowCounter})`);
     tr.setAttribute('onfocusin', `setActiveRow(${rowCounter})`);
 
-    const d = new Date();
-    d.setFullYear(d.getFullYear() + 2);
-    const defaultExpiry = d.toISOString().split('T')[0];
+    const defaultExpiry = getDefaultExpiryMonth();
 
     const pId = prefilledData ? (prefilledData.product_id || '') : '';
     const medName = prefilledData ? (prefilledData.med_name || '') : '';
@@ -1902,7 +1931,7 @@ function addNewItemRow(prefilledData = null) {
     const saleDiscPct = prefilledData ? (prefilledData.sale_disc_pct || '') : '';
     const salePrice = prefilledData ? (prefilledData.sale_price || '') : '';
     const batchNo = prefilledData ? (prefilledData.batch_no || '') : '';
-    const expiryDate = prefilledData ? (prefilledData.expiry_date || defaultExpiry) : defaultExpiry;
+    const expiryDate = prefilledData ? (toExpiryMonth(prefilledData.expiry_date) || defaultExpiry) : defaultExpiry;
 
     tr.innerHTML = `
         <!-- 1. Medicine / Product Search -->
@@ -1989,9 +2018,9 @@ function addNewItemRow(prefilledData = null) {
             <div id="batchMetaDisp_${rowCounter}" class="text-muted text-center mt-1 font-monospace" style="font-size: 0.68rem; line-height: 1.1; white-space: nowrap;"></div>
         </td>
 
-        <!-- 1.6 Expiry Date -->
-        <td style="width: 130px;">
-            <input type="date" 
+        <!-- 1.6 Expiry (Month & Year) -->
+        <td style="min-width: 150px; width: 155px;">
+            <input type="month" 
                    name="items[${rowCounter}][expiry_date]" 
                    id="expiry_${rowCounter}" 
                    class="form-control text-center font-weight-bold px-1" 
